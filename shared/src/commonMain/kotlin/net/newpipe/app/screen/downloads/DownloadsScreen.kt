@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.io.File
 import net.newpipe.app.composable.ContentThumbnail
 import net.newpipe.app.composable.VideoPlayer
 import net.newpipe.app.model.DownloadedVideo
@@ -184,7 +185,24 @@ fun DownloadsScreen(
         }
 
         selected?.let { download ->
-            item(key = "player") {
+            if (!File(download.filePath).exists()) {
+                item(key = "player-missing") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Glass.color(0.55f),
+                        border = Glass.borderStroke(),
+                        shape = RoundedCornerShape(Radius.lg)
+                    ) {
+                        Text(
+                            text = "File missing on disk — re-download to play",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(Spacing.md)
+                        )
+                    }
+                }
+            } else {
+                item(key = "player") {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     Surface(
                         modifier = Modifier
@@ -256,6 +274,7 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
 
         activeDownloads.forEach { active ->
             item(key = "active-${active.id}") {
@@ -283,8 +302,10 @@ fun DownloadsScreen(
                     selected = download.id == selected?.id,
                     active = activeByUrl[download.item.url],
                     onOpen = {
-                        selected = download
-                        playDownloaded(download, controller)
+                        if (File(download.filePath).exists()) {
+                            selected = download
+                            playDownloaded(download, controller)
+                        }
                     },
                     onDelete = { repository.remove(download.id) }
                 )
@@ -408,7 +429,9 @@ private fun DownloadsEmptyState() {
 }
 
 /**
- * A single row of the downloads list.
+ * One finished download: title, a clear type/quality label, the file size and format, and
+ * play/delete actions. When the file is missing on disk the play button is disabled and a
+ * warning is shown instead of a broken playback.
  */
 @Composable
 private fun DownloadRow(
@@ -418,6 +441,16 @@ private fun DownloadRow(
     onOpen: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val file = File(download.filePath)
+    val fileMissing = !file.exists()
+    val fileSize = if (!fileMissing) file.length() else 0L
+
+    val typeLabel = when {
+        download.audioFilePath != null -> "Merged · ${download.quality}"
+        download.filePath.lowercase().contains("(audio)") -> "Audio only"
+        else -> "Video · ${download.quality}"
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -433,7 +466,11 @@ private fun DownloadRow(
             modifier = Modifier.padding(Spacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.width(180.dp)) {
+            Box(
+                modifier = Modifier
+                    .width(150.dp)
+                    .aspectRatio(16f / 9f)
+            ) {
                 ContentThumbnail(item = download.item)
             }
 
@@ -451,24 +488,50 @@ private fun DownloadRow(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Text(
-                    text = "${download.item.uploader ?: "Unknown"} \u00B7 ${download.quality}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = download.item.uploader ?: "Unknown",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = typeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                Text(
-                    text = when (download.audioFilePath) {
-                        null -> download.filePath
-                        else -> "${fileExtension(download.filePath)} + ${fileExtension(download.audioFilePath)}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (fileMissing) {
+                    Text(
+                        text = "File missing on disk — re-download to play",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (fileSize > 0) formatBytes(fileSize) else "—",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = download.filePath.substringAfterLast('.').uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
                 if (active != null) {
                     LinearProgressIndicator(
@@ -487,10 +550,14 @@ private fun DownloadRow(
 
             Spacer(modifier = Modifier.width(Spacing.sm))
 
-            IconButton(onClick = onOpen) {
+            IconButton(
+                onClick = { if (!fileMissing) onOpen() },
+                enabled = !fileMissing
+            ) {
                 Icon(
                     painter = painterResource(Res.drawable.ic_play_arrow),
                     contentDescription = "Play download",
+                    tint = if (fileMissing) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f) else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -526,10 +593,6 @@ private fun playDownloaded(
             qualityLabel = download.quality
         )
     )
-}
-
-private fun fileExtension(path: String?): String {
-    return path?.substringAfterLast('.')?.uppercase() ?: ""
 }
 
 private enum class DownloadSort(val label: String) {
