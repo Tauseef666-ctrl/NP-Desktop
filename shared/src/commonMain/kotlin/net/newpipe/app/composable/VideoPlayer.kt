@@ -758,139 +758,130 @@ private fun SpeedMenu(
 }
 
 /**
- * The sleep timer, which opens the list of the timer presets.
+ * The sleep timer, which opens a small dialog with the timer presets and a custom time.
  *
- * While a timer runs, the button becomes a countdown chip; picking a preset replaces the
- * running timer and the chip switches to the new countdown.
+ * The dialog is used instead of an anchored menu because the timer button sits at the right
+ * edge of the video column: an anchored menu there is clipped by the related column, which
+ * hid the last presets and the custom entry. While a timer runs, the button becomes a
+ * countdown chip; picking a preset or starting a custom time replaces the running timer.
  */
 @Composable
 private fun SleepTimerMenu(
     controller: PlaybackController,
     onOpenChange: (Boolean) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded) { onOpenChange(expanded) }
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { onOpenChange(open) }
 
     val remainingSeconds by SleepTimer.remainingSeconds.collectAsState()
-    var customDialogOpen by remember { mutableStateOf(false) }
     var customMinutesText by remember { mutableStateOf("") }
 
-    Box {
-        if (remainingSeconds != null) {
-            PlayerChip(
-                text = formatCountdown(remainingSeconds!!),
-                onClick = { expanded = true }
-            )
-        } else {
-            PlayerIconButton(
-                icon = Res.drawable.ic_bedtime,
-                contentDescription = "Sleep timer",
-                onClick = { expanded = true }
-            )
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            Column(
-                modifier = Modifier
-                    .width(260.dp)
-                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(Spacing.sm)
-            ) {
-                Text(
-                    text = "Sleep timer",
-                    style = MaterialTheme.typography.titleSmall
-                )
-
-                val remaining = remainingSeconds
-                Text(
-                    text = if (remaining != null) {
-                        "Pauses the playback in ${formatCountdown(remaining)}"
-                    } else {
-                        "Pauses the playback after the chosen time"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                    SLEEP_TIMER_PRESETS.forEach { minutes ->
-                        TextButton(onClick = {
-                            SleepTimer.start(minutes, controller)
-                            expanded = false
-                        }) {
-                            Text("$minutes")
-                        }
-                    }
-                    TextButton(onClick = {
-                        customMinutesText = ""
-                        customDialogOpen = true
-                        expanded = false
-                    }) {
-                        Text("Custom…")
-                    }
-                }
-
-                if (remaining != null) {
-                    TextButton(onClick = {
-                        SleepTimer.cancel()
-                        expanded = false
-                    }) {
-                        Text("Turn off")
-                    }
-                }
+    if (remainingSeconds != null) {
+        PlayerChip(
+            text = formatCountdown(remainingSeconds!!),
+            onClick = {
+                customMinutesText = ""
+                open = true
             }
-        }
+        )
+    } else {
+        PlayerIconButton(
+            icon = Res.drawable.ic_bedtime,
+            contentDescription = "Sleep timer",
+            onClick = {
+                customMinutesText = ""
+                open = true
+            }
+        )
     }
 
-    if (customDialogOpen) {
-        Dialog(onDismissRequest = { customDialogOpen = false }) {
+    if (open) {
+        Dialog(onDismissRequest = { open = false }) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(Radius.md)
             ) {
                 Column(
                     modifier = Modifier
-                        .width(300.dp)
+                        .width(360.dp)
                         .padding(Spacing.lg),
                     verticalArrangement = Arrangement.spacedBy(Spacing.md)
                 ) {
                     Text(
-                        text = "Custom sleep timer",
+                        text = "Sleep timer",
                         style = MaterialTheme.typography.titleSmall
                     )
+                    val remaining = remainingSeconds
                     Text(
-                        text = "Pause the playback after the given number of minutes.",
+                        text = if (remaining != null) {
+                            "Pauses the playback in ${formatCountdown(remaining)}"
+                        } else {
+                            "Pauses the playback after the chosen time"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedTextField(
-                        value = customMinutesText,
-                        onValueChange = { customMinutesText = it.filter(Char::isDigit).take(4) },
-                        singleLine = true,
-                        label = { Text("Minutes") },
-                        modifier = Modifier.fillMaxWidth()
+
+                    // Two compact rows keep every preset visible inside the dialog.
+                    SLEEP_TIMER_PRESETS.chunked(3).forEach { rowPresets ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            rowPresets.forEach { minutes ->
+                                TextButton(onClick = {
+                                    SleepTimer.start(minutes, controller)
+                                    open = false
+                                }) {
+                                    Text("$minutes min")
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Custom time",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val minutes = customMinutesText.toIntOrNull()
+                    val customMinutes = customMinutesText.toIntOrNull()
                     Row(
-                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        TextButton(onClick = { customDialogOpen = false }) {
-                            Text("Cancel")
-                        }
+                        OutlinedTextField(
+                            value = customMinutesText,
+                            onValueChange = { customMinutesText = it.filter(Char::isDigit).take(4) },
+                            singleLine = true,
+                            label = { Text("Minutes") },
+                            modifier = Modifier.weight(1f)
+                        )
                         TextButton(
                             onClick = {
-                                if (minutes != null && minutes > 0) {
-                                    SleepTimer.start(minutes, controller)
-                                    customDialogOpen = false
+                                if (customMinutes != null && customMinutes > 0) {
+                                    SleepTimer.start(customMinutes, controller)
+                                    open = false
                                 }
                             },
-                            enabled = minutes != null && minutes > 0
+                            enabled = customMinutes != null && customMinutes > 0
                         ) {
                             Text("Start")
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (remaining != null) {
+                            TextButton(onClick = {
+                                SleepTimer.cancel()
+                                open = false
+                            }) {
+                                Text("Turn off")
+                            }
+                        }
+                        TextButton(onClick = { open = false }) {
+                            Text("Close")
                         }
                     }
                 }
