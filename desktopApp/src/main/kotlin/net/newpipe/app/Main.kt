@@ -208,6 +208,16 @@ fun main() {
                             windowState.placement = WindowPlacement.Maximized
                         }
                     } else if (windowState.placement == WindowPlacement.Floating) {
+                        // The exclusive-fullscreen exit drops the monitor DPI scale on
+                        // Windows: the window returns at 1440x882 physical instead of the
+                        // 1800x1102 that the 125% display expects, which clips the Compose
+                        // layout on the right and at the bottom. A native resize makes
+                        // Windows re-apply the scale, so nudge the size and put the saved
+                        // size back.
+                        val targetWidth = saved.second.width.value.toInt().coerceAtLeast(1)
+                        val targetHeight = saved.second.height.value.toInt().coerceAtLeast(1)
+                        window.setSize(targetWidth + 1, targetHeight + 1)
+                        window.setSize(targetWidth, targetHeight)
                         windowState.size = saved.second
                         windowState.position = saved.third
                     }
