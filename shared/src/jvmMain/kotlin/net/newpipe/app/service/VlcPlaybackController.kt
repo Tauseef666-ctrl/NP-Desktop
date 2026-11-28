@@ -1100,7 +1100,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         val activePlayer = player ?: return
         val info = activePlayer.media().info()
         val engineStats = info?.statistics()
-        val videoTrack = info?.videoTracks()?.firstOrNull()
         val request = activeRequest
         val relayBytes = if (request != null && isSabrMedia(request.videoUrl)) {
             SabrMediaServer.deliveredBytesFor(request.videoUrl)
@@ -1110,11 +1109,10 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         statistics.value = PlayerStatistics(
             videoWidth = negotiatedFormatWidth,
             videoHeight = negotiatedFormatHeight,
-            frameRateFps = if (videoTrack != null && videoTrack.frameRateBase() != 0) {
-                videoTrack.frameRate().toFloat() / videoTrack.frameRateBase()
-            } else {
-                0f
-            },
+            // Do not query the native video track here: libVLC can crash with an invalid
+            // memory access when the media is still being prepared. The extracted stream
+            // already carries its declared frame rate.
+            frameRateFps = request?.fps?.toFloat() ?: 0f,
             decodedVideoFrames = engineStats?.decodedVideo() ?: 0,
             displayedFrames = engineStats?.picturesDisplayed() ?: 0,
             lostPictures = engineStats?.picturesLost() ?: 0,

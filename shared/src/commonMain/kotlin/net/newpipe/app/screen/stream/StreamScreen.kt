@@ -590,6 +590,8 @@ private fun playStream(
             webUrl = details.url,
             qualityLabel = details.videoStreams
                 .firstOrNull { it.url == selectedVideoUrl }?.quality,
+            fps = details.videoStreams
+                .firstOrNull { it.url == selectedVideoUrl }?.fps,
             live = details.liveNow,
             fallbackVideoUrl = fallbackStream?.url,
             fallbackQualityLabel = fallbackStream?.quality

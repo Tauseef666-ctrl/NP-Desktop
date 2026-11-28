@@ -22,6 +22,13 @@ data class PlaybackRequest(
     val serviceId: Int = -1,
     val webUrl: String = "",
     val qualityLabel: String? = null,
+    /**
+     * The frame rate declared by the extracted video stream, when the service provides one.
+     * The stats overlay shows it directly instead of asking libVLC for the media track info:
+     * that native call can fail with an invalid memory access while the media is still being
+     * prepared, which used to surface as a playback ticker error.
+     */
+    val fps: Int? = null,
     val live: Boolean = false,
     /**
      * A muxed progressive stream (video with its audio in one direct url) that the player
