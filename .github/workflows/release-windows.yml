@@ -21,6 +21,8 @@ jobs:
   build-msi:
     name: Build Windows MSI Installer
     runs-on: windows-latest
+    outputs:
+      msi_name: ${{ steps.locate.outputs.MSI_NAME }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -66,13 +68,18 @@ jobs:
           echo $checksumLine | Out-File -Encoding utf8NoBOM -FilePath checksums-windows-sha256.txt
           echo "SHA256=$hash" >> $env:GITHUB_OUTPUT
 
+      - name: Stage MSI artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+          Copy-Item "${{ steps.locate.outputs.MSI_PATH }}" "release-assets/" -Force
+          Copy-Item "checksums-windows-sha256.txt" "release-assets/" -Force
+
       - name: Upload MSI artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-msi
-          path: |
-            ${{ steps.locate.outputs.MSI_PATH }}
-            checksums-windows-sha256.txt
+          path: release-assets/*
           retention-days: 7
 
   release:
