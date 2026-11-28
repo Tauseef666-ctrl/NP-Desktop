@@ -39,6 +39,7 @@ import coil3.memory.MemoryCache
 import net.newpipe.app.ui.PlayerShortcutDispatcher
 import net.newpipe.app.service.UpdateService
 import java.awt.Cursor
+import java.awt.Frame
 import java.awt.Point
 import java.awt.Toolkit
 import java.awt.image.BufferedImage
@@ -144,43 +145,6 @@ fun main() {
     var savedWindowPlacement by remember {
         mutableStateOf<Triple<WindowPlacement, DpSize, WindowPosition>?>(null)
     }
-    LaunchedEffect(appFullscreen) {
-        runCatching {
-            if (appFullscreen) {
-                if (savedWindowPlacement == null) {
-                    savedWindowPlacement = Triple(
-                        windowState.placement,
-                        windowState.size,
-                        windowState.position
-                    )
-                }
-                windowState.placement = WindowPlacement.Fullscreen
-            } else {
-                windowState.placement = WindowPlacement.Floating
-                val saved = savedWindowPlacement ?: return@LaunchedEffect
-                savedWindowPlacement = null
-                if (saved.first == WindowPlacement.Maximized) {
-                    // Re-maximizing straight out of the native Fullscreen->Floating
-                    // transition glitches the frame the same way a geometry restore does;
-                    // let the transition settle first.
-                    delay(400)
-                    if (!appFullscreen) {
-                        windowState.placement = WindowPlacement.Maximized
-                    }
-                } else {
-                    // Leave fullscreen cleanly first; restoring the geometry too early races
-                    // the frame transition and renders a broken, half-sized window.
-                    delay(400)
-                    if (!appFullscreen &&
-                        windowState.placement == WindowPlacement.Floating
-                    ) {
-                        windowState.size = saved.second
-                        windowState.position = saved.third
-                    }
-                }
-            }
-        }
-    }
 
     Window(
         onCloseRequest = ::exitApplication,
@@ -208,6 +172,49 @@ fun main() {
             windowIcon?.let { awt.setIconImage(it) }
             // Black window chrome on Windows so the title bar matches the app's dark design.
             applyDarkTitlebarToWindow(awt)
+        }
+        // F11 fullscreens the whole app window. The effect lives in the window scope so the
+        // native frame can be repaired directly: Windows occasionally leaves the window
+        // iconified after the exclusive Fullscreen->Floating transition, so the exit path
+        // clears that state and re-asserts the visibility before restoring the geometry.
+        LaunchedEffect(appFullscreen) {
+            runCatching {
+                if (appFullscreen) {
+                    if (savedWindowPlacement == null) {
+                        savedWindowPlacement = Triple(
+                            windowState.placement,
+                            windowState.size,
+                            windowState.position
+                        )
+                    }
+                    windowState.placement = WindowPlacement.Fullscreen
+                } else {
+                    windowState.placement = WindowPlacement.Floating
+                    val saved = savedWindowPlacement ?: return@LaunchedEffect
+                    savedWindowPlacement = null
+                    // Give the native Fullscreen->Floating transition time to settle; restoring
+                    // the geometry earlier renders a broken, half-sized window.
+                    delay(400)
+                    if (appFullscreen) return@LaunchedEffect
+                    // The window must never stay iconified after the transition. A window
+                    // restored from that state keeps the minimized frame rectangle, which is
+                    // exactly the "window disappeared after F11" failure.
+                    if (window.extendedState and Frame.ICONIFIED != 0) {
+                        window.extendedState = Frame.NORMAL
+                    }
+                    windowState.isMinimized = false
+                    if (saved.first == WindowPlacement.Maximized) {
+                        if (windowState.placement == WindowPlacement.Floating) {
+                            windowState.placement = WindowPlacement.Maximized
+                        }
+                    } else if (windowState.placement == WindowPlacement.Floating) {
+                        windowState.size = saved.second
+                        windowState.position = saved.third
+                    }
+                    window.isVisible = true
+                    window.toFront()
+                }
+            }
         }
         // The fullscreen player hides the mouse pointer with the controls after 3 seconds
         // without movement. An invisible custom cursor does that; any real pointer movement
