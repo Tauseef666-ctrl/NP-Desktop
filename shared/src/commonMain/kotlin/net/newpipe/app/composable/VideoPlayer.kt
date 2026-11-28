@@ -31,6 +31,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -46,7 +47,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,11 +57,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import net.newpipe.app.model.MediaStream
-import net.newpipe.app.service.FrameCapture
 import net.newpipe.app.service.PlaybackController
 import net.newpipe.app.service.PopupPlayer
 import net.newpipe.app.service.SleepTimer
@@ -71,7 +70,6 @@ import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_bedtime
-import newpipe.shared.generated.resources.ic_camera
 import newpipe.shared.generated.resources.ic_headset
 import newpipe.shared.generated.resources.ic_link
 import newpipe.shared.generated.resources.ic_picture_in_picture
@@ -177,29 +175,6 @@ fun VideoPlayer(
         volumePillVisible = false
     }
 
-    // The feedback pill for a frame capture: the capture itself runs off the composition
-    // thread, because encoding a PNG picture takes a moment, and the pill reports the
-    // outcome for a while after.
-    var flashPillTick by remember { mutableIntStateOf(0) }
-    var flashPillText by remember { mutableStateOf("") }
-    var flashPillVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(flashPillTick) {
-        if (flashPillTick == 0) return@LaunchedEffect
-        flashPillVisible = true
-        delay(FLASH_PILL_VISIBLE_MS)
-        flashPillVisible = false
-    }
-    val captureScope = rememberCoroutineScope()
-    val captureFrame: () -> Unit = {
-        captureScope.launch {
-            flashPillText = when (val result = controller.saveFrame()) {
-                is FrameCapture.Saved -> "Frame saved to ${result.path}"
-                FrameCapture.NoFrame -> "Nothing to capture yet"
-                is FrameCapture.Failed -> "Could not save the frame: ${result.reason}"
-            }
-            flashPillTick++
-        }
-    }
 
     LaunchedEffect(controlsVisible, interactions, playing, hasMedia, menuOpen) {
         if (hasMedia && controlsVisible && playing && !menuOpen) {
@@ -342,8 +317,7 @@ fun VideoPlayer(
                         controlsVisible = true
                         interactions++
                     },
-                    onMenuOpenChange = { menuOpen = it },
-                    onScreenshot = captureFrame
+                    onMenuOpenChange = { menuOpen = it }
                 )
             }
 
@@ -458,32 +432,6 @@ fun VideoPlayer(
                             modifier = Modifier.padding(start = Spacing.xs)
                         )
                     }
-                }
-            }
-
-            // The one-shot feedback pill, for example the outcome of a frame capture. It sits
-            // a little above the center, so it does not collide with the volume pill.
-            AnimatedVisibility(
-                visible = flashPillVisible,
-                enter = fadeIn(animationSpec = tween(Motion.fast)),
-                exit = fadeOut(animationSpec = tween(Motion.medium)),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(bottom = 120.dp)
-            ) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text(
-                        text = flashPillText,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .widthIn(max = 480.dp)
-                            .padding(horizontal = Spacing.md, vertical = Spacing.sm)
-                    )
                 }
             }
             }
@@ -628,8 +576,7 @@ private fun PlayerTopBar(
     aspect: PlayerAspect,
     onCycleAspect: () -> Unit,
     onInteraction: () -> Unit,
-    onMenuOpenChange: (Boolean) -> Unit,
-    onScreenshot: () -> Unit
+    onMenuOpenChange: (Boolean) -> Unit
 ) {
     val state = controller.state.collectAsState()
     // Only rare facts of the player state are shown here; deriving them keeps this bar out
@@ -699,12 +646,6 @@ private fun PlayerTopBar(
         PlayerChip(
             text = aspect.label,
             onClick = onCycleAspect
-        )
-
-        PlayerIconButton(
-            icon = Res.drawable.ic_camera,
-            contentDescription = "Save the current frame as a picture",
-            onClick = onScreenshot
         )
 
         SleepTimerMenu(
@@ -831,6 +772,8 @@ private fun SleepTimerMenu(
     LaunchedEffect(expanded) { onOpenChange(expanded) }
 
     val remainingSeconds by SleepTimer.remainingSeconds.collectAsState()
+    var customDialogOpen by remember { mutableStateOf(false) }
+    var customMinutesText by remember { mutableStateOf("") }
 
     Box {
         if (remainingSeconds != null) {
@@ -881,6 +824,13 @@ private fun SleepTimerMenu(
                             Text("$minutes")
                         }
                     }
+                    TextButton(onClick = {
+                        customMinutesText = ""
+                        customDialogOpen = true
+                        expanded = false
+                    }) {
+                        Text("Custom…")
+                    }
                 }
 
                 if (remaining != null) {
@@ -889,6 +839,59 @@ private fun SleepTimerMenu(
                         expanded = false
                     }) {
                         Text("Turn off")
+                    }
+                }
+            }
+        }
+    }
+
+    if (customDialogOpen) {
+        Dialog(onDismissRequest = { customDialogOpen = false }) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(Radius.md)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(300.dp)
+                        .padding(Spacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.md)
+                ) {
+                    Text(
+                        text = "Custom sleep timer",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "Pause the playback after the given number of minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = customMinutesText,
+                        onValueChange = { customMinutesText = it.filter(Char::isDigit).take(4) },
+                        singleLine = true,
+                        label = { Text("Minutes") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val minutes = customMinutesText.toIntOrNull()
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TextButton(onClick = { customDialogOpen = false }) {
+                            Text("Cancel")
+                        }
+                        TextButton(
+                            onClick = {
+                                if (minutes != null && minutes > 0) {
+                                    SleepTimer.start(minutes, controller)
+                                    customDialogOpen = false
+                                }
+                            },
+                            enabled = minutes != null && minutes > 0
+                        ) {
+                            Text("Start")
+                        }
                     }
                 }
             }
@@ -1173,6 +1176,3 @@ private const val VOLUME_WHEEL_STEP = 5f
 
 /** How long the mouse-wheel volume pill stays visible after the last notch. */
 private const val VOLUME_PILL_VISIBLE_MS = 1_200L
-
-/** How long the one-shot feedback pill stays visible. */
-private const val FLASH_PILL_VISIBLE_MS = 2_400L
