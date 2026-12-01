@@ -49,9 +49,9 @@ private val UPDATE_SHAPE: Shape = RoundedCornerShape(Radius.xl)
 
 /**
  * The in-app update prompt: a silent background check runs shortly after the startup, and when a
- * newer release with a Windows installer exists the dialog asks for permission to install it.
- * The elevation with the User Account Control prompt is expected and told in every dialog text
- * that leads to the installer.
+ * newer release with an update for the running platform exists the dialog asks for permission
+ * to install it. Package installers may show a permission prompt of the system; portable builds
+ * replace themselves and restart the app without one.
  */
 @Composable
 fun UpdatePrompt(updater: UpdateActions = koinInject()) {
@@ -83,6 +83,11 @@ fun UpdatePrompt(updater: UpdateActions = koinInject()) {
 
         is UpdateStatus.Installed -> UpdateDialog(
             state = current,
+            updater = updater
+        )
+
+        UpdateStatus.Restarting -> UpdateDialog(
+            state = UpdateStatus.Restarting,
             updater = updater
         )
 
@@ -133,6 +138,7 @@ private fun UpdateDialog(
                     UpdateStatus.Downloading -> DownloadingContent(progress, updater::dismiss)
                     UpdateStatus.Installing -> InstallingContent(updater::dismiss)
                     is UpdateStatus.Installed -> InstalledContent(updater::dismiss)
+                    UpdateStatus.Restarting -> RestartingContent()
                     is UpdateStatus.UpdateFailed -> FailedContent(state, updater::dismiss)
                     // The dialog only exists for the states above
                     else -> Unit
@@ -157,18 +163,27 @@ private fun AvailableContent(
         color = MaterialTheme.colorScheme.onSurface
     )
     Text(
-        text = "A new version is available (v${update.version}). Download and install now?",
+        text = when {
+            update.manual -> "A new version is available (v${update.version}). Open the " +
+                "release page to download the build for your distribution."
+
+            update.portable -> "A new version is available (v${update.version}). Download " +
+                "and install now? The app restarts automatically when the update is ready."
+
+            else -> "A new version is available (v${update.version}). Download and install now?"
+        },
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.padding(top = Spacing.sm)
     )
-    Text(
-        text = "Windows will show the User Account Control prompt — click Yes to allow the " +
-            "update.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = Spacing.sm)
-    )
+    if (!update.manual && !update.portable) {
+        Text(
+            text = "Your system may ask for permission before the update is installed.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = Spacing.sm)
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -189,7 +204,7 @@ private fun AvailableContent(
             )
         }
         TextButton(onClick = updater::install) {
-            Text(text = "Update now")
+            Text(text = if (update.manual) "Open release page" else "Update now")
         }
     }
 }
@@ -245,8 +260,7 @@ private fun InstallingContent(onClose: () -> Unit) {
         color = MaterialTheme.colorScheme.onSurface
     )
     Text(
-        text = "The installer is starting. Windows will show the User Account Control prompt " +
-            "— click Yes to allow the update.",
+        text = "The installer is starting. Your system may ask for permission to continue.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = Spacing.sm)
@@ -273,6 +287,26 @@ private fun InstalledContent(onClose: () -> Unit) {
         modifier = Modifier.padding(top = Spacing.sm)
     )
     CloseButton(onClose)
+}
+
+/**
+ * The portable update is staged: the app closes now and the helper starts the new version, so
+ * the dialog has no actions.
+ */
+@Composable
+private fun RestartingContent() {
+    Text(
+        text = "Restarting NP Desktop",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+    Text(
+        text = "The update is ready. The app closes and starts again with the new version.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = Spacing.sm)
+    )
 }
 
 /**

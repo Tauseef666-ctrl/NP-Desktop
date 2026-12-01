@@ -14,15 +14,22 @@ import co.touchlab.kermit.Logger
  *
  * @param version the release version without the leading `v` of the tag, for example `0.25.6`
  * @param releaseUrl the web page of the release, used for manual downloads
- * @param installerUrl the direct download of the Windows installer asset
+ * @param installerUrl the direct download of the platform installer asset
  * @param checksumUrl the direct download of the installer's SHA-256 checksum file; the
  * downloaded installer is verified against it before it is ever started
+ * @param portable whether the update is a portable app image archive that replaces the running
+ * installation and restarts the app, instead of a package the system installer handles
+ * @param manual whether the update is installed manually from the release page, because the
+ * platform has no package that the app could download and start (Linux distributions that are
+ * not Debian based, for example)
  */
 data class UpdateInfo(
     val version: String,
     val releaseUrl: String?,
     val installerUrl: String,
-    val checksumUrl: String? = null
+    val checksumUrl: String? = null,
+    val portable: Boolean = false,
+    val manual: Boolean = false
 )
 
 /**
@@ -45,13 +52,13 @@ sealed interface UpdateStatus {
     /** A release lookup is running. */
     data object Checking : UpdateStatus
 
-    /** A newer release with a Windows installer is published. */
+    /** A newer release with an update for the running platform is published. */
     data class Available(val update: UpdateInfo) : UpdateStatus
 
     /** The running version is the newest release. */
     data object UpToDate : UpdateStatus
 
-    /** The latest release does not ship a Windows installer yet. */
+    /** The latest release does not ship an installer for the running platform. */
     data object NotAvailable : UpdateStatus
 
     /** An installer download is running; see the sibling progress flow. */
@@ -62,6 +69,12 @@ sealed interface UpdateStatus {
 
     /** The installer was started; the user finishes the update outside the app. */
     data class Installed(val installerPath: String?) : UpdateStatus
+
+    /**
+     * The portable update is staged and the app is about to restart: the helper swaps the app
+     * image after this process exits and starts the new build.
+     */
+    data object Restarting : UpdateStatus
 
     /** A release lookup failed; the message lists the reason, no dialog is shown. */
     data class Error(val message: String) : UpdateStatus
@@ -101,8 +114,9 @@ interface UpdateActions {
     fun checkManually()
 
     /**
-     * Downloads the announced update and runs the elevated Windows installer. Windows will show
-     * the User Account Control prompt, which the dialogs tell the user about before.
+     * Downloads the announced update and hands it to the platform mechanism. Portable Linux
+     * builds replace themselves and restart; Windows and Debian based Linux distributions show
+     * the permission prompt of their installer; manual updates open the release page.
      */
     fun install()
 
@@ -114,7 +128,7 @@ interface UpdateActions {
 }
 
 /**
- * Fallback for platforms without an updater implementation: the desktop uses the Windows
+ * Fallback for platforms without an updater implementation: the desktop uses its platform
  * installer flow, while the other targets show nothing.
  */
 internal object NoOpUpdateActions : UpdateActions {

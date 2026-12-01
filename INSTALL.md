@@ -5,13 +5,14 @@ This guide covers installing NP Desktop on Windows and Linux, verifying your dow
 ## Download
 
 1. Go to the [Releases page](https://github.com/Tauseef666-ctrl/NP-Desktop/releases).
-2. Open the latest release (currently **v0.25.7**).
+2. Open the latest release (currently **v0.25.8**).
 3. Download the file for your platform:
 
 | Platform | File | Notes |
 | --- | --- | --- |
 | Windows 10/11 (x64) | `NP-Desktop-<version>.msi` | Bundles a JRE and the VLC libraries — no separate installs needed |
-| Debian/Ubuntu (amd64) | `np-desktop_<version>_amd64.deb` | Same |
+| Debian/Ubuntu (amd64) | `np-desktop_<version>_amd64.deb` | Requires the `vlc` package (installed automatically by apt) |
+| Any Linux (x64) | `np-desktop-<version>-linux-x64.tar.gz` | Portable app image; requires `vlc` from your distribution, updates itself in-app |
 | Android | `NewPipe_v<version>.apk` | Android phone and Android TV builds |
 
 *(Exact filenames can vary slightly between releases — use the file listed on the release page.)*
@@ -36,6 +37,7 @@ or:
 
 ```bash
 sha256sum np-desktop_<version>_amd64.deb
+sha256sum np-desktop-<version>-linux-x64.tar.gz
 ```
 
 Compare the output with the corresponding checksum file attached to the release. If they do not match, re-download the file; if the mismatch persists, do not install it and open an issue.
@@ -74,7 +76,7 @@ Unsigned installers are occasionally matched by generic signatures such as `Troj
 
 ## Linux Installation (Debian/Ubuntu)
 
-**Prerequisites:** a Debian-based distribution on amd64. The package bundles its own JRE and VLC libraries.
+**Prerequisites:** a Debian-based distribution on amd64, plus the `vlc` package. The package bundles its own JRE and declares `vlc` as a dependency, so `apt` installs the playback runtime automatically.
 
 ```bash
 sudo apt install ./np-desktop_<version>_amd64.deb
@@ -93,6 +95,40 @@ Launch **NP Desktop** from your applications menu (menu group "NP Desktop"). If 
 
 The deb package maintainer is `NewPipe e.V. <https://newpipe-ev.de>`.
 
+## Linux Installation (any distribution, portable)
+
+On Arch, CachyOS, Fedora, openSUSE and other non-Debian distributions use the portable archive. It is the same app image as the Debian package, without dpkg. **Prerequisite:** the VLC runtime of your distribution (`sudo pacman -S vlc`, `sudo dnf install vlc`, `sudo zypper install vlc`).
+
+```bash
+mkdir -p ~/.local/share/np-desktop ~/.local/bin
+tar -xzf np-desktop-<version>-linux-x64.tar.gz -C ~/.local/share/np-desktop
+ln -sf ~/.local/share/np-desktop/bin/NP-Desktop ~/.local/bin/np-desktop
+```
+
+Create a desktop entry at `~/.local/share/applications/np-desktop.desktop` so the app appears in your menu:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=NP Desktop
+Comment=NP Desktop - Libre lightweight streaming client
+Exec=/home/<you>/.local/share/np-desktop/bin/NP-Desktop
+Icon=/home/<you>/.local/share/np-desktop/lib/NP-Desktop.png
+Terminal=false
+Categories=AudioVideo;Video;
+StartupNotify=true
+```
+
+Replace `<you>` with your user name, then start `np-desktop` once from the terminal to confirm the install.
+
+### In-app updates
+
+NP Desktop updates itself from the release channel:
+
+- **Portable install (above):** the app downloads `np-desktop-<version>-linux-x64.tar.gz`, verifies the SHA-256 checksum, stages it next to the running installation, restarts and swaps the directory. No root password is needed and nothing outside `~/.local/share/np-desktop` is touched.
+- **Debian package:** the update downloads the `.deb` and hands it to your software installer (or `pkexec dpkg -i`), which asks for the administrator password.
+- **Other layouts:** when the installation directory is not writable (for example a system-wide unpack under `/opt`), the app offers the release page instead, because replacing those files needs administrator rights.
+
 ## Troubleshooting
 
 ### "Failed to launch JVM" on Windows
@@ -106,6 +142,16 @@ Re-download the installer from the official [Releases page](https://github.com/T
 ### Antivirus quarantined the installer
 
 Verify the SHA-256 hash of the original download against the release checksum. If it matches, restore the file from quarantine and add an exclusion **for that verified file only** — not for a folder or for all unsigned installers. Then consider reporting the false positive to your antivirus vendor.
+
+### "libVLC is not available" on Linux
+
+The Debian package uses the system VLC runtime. Install it and restart the app:
+
+```bash
+sudo apt install vlc
+```
+
+If you installed the package with `dpkg -i` instead of `apt install ./...`, run `sudo apt -f install` once to pull in the dependencies.
 
 ## Build From Source
 

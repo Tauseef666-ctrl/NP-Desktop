@@ -92,6 +92,13 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         Thread(runnable, "np-frame-converter").apply { isDaemon = true }
     }
 
+    /**
+     * The reusable byte buffer of the frame conversion. Only the single threaded frame converter
+     * touches it, and the Skia image copies the pixels when it is created, so one buffer serves
+     * every frame without a multi-megabyte allocation per frame.
+     */
+    private val conversionBytes = ByteArray(FRAME_PIXELS * 4)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _state = MutableStateFlow(PlaybackState())
@@ -420,11 +427,9 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
     }
 
     override fun play(request: PlaybackRequest) {
-        val player = player
-        if (player == null) {
-            _state.update { it.copy(error = "libVLC is not available") }
-            return
-        }
+        // The native bindings are initialised on demand and take seconds; the getter must never
+        // run on the caller's thread (the user interface thread for a video click), so the
+        // whole start is queued on a background thread at the end of this method.
 
         // Rapid duplicate starts of the same media race each other inside libVLC (two stop/
         // prepare/play sequences interleaved within a second); the second start is ignored.
@@ -510,7 +515,29 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         )
 
         // All calls into libVLC are queued on the player, because calling back into libVLC from
-        // its own event thread is not allowed.
+        // its own event thread is not allowed. Creating the native factory and the player is
+        // the multi-second part of the first playback, so the whole start runs on a background
+        // thread: a click on the first video must never freeze the window.
+        scope.launch(Dispatchers.IO) {
+            val player = player
+            if (player == null) {
+                _state.update { it.copy(loading = false, error = unavailableMessage()) }
+                return@launch
+            }
+            startPlayback(player, request, previous)
+            startTicker()
+        }
+    }
+
+    /**
+     * Queues the start of [request] on the player. Runs on a background thread; every call into
+     * libVLC is serialised by `player.submit`.
+     */
+    private fun startPlayback(
+        player: MediaPlayer,
+        request: PlaybackRequest,
+        previous: PlaybackState
+    ) {
         player.submit {
             try {
                 stopAndSettle(player)
@@ -561,8 +588,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                 }
             }
         }
-
-        startTicker()
     }
 
     /**
@@ -857,36 +882,42 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         (SabrMediaServer.walledAgeMs(url) ?: Long.MAX_VALUE) < RECENT_WALL_MS
 
     override fun resume() {
+        if (!componentDelegate.isInitialized()) return
         val player = player ?: return
         player.submit { player.controls().setPause(false) }
     }
 
     override fun pause() {
+        if (!componentDelegate.isInitialized()) return
         val player = player ?: return
         player.submit { player.controls().setPause(true) }
     }
 
     override fun stop() {
-        val player = player ?: return
         ticker?.cancel()
         _frame.value = null
         clearRawFrame()
         stoppedByUser = true
+        _state.update { it.copy(playing = false, positionMs = 0) }
+        // Never create the native player just to stop it: before the first playback there is
+        // nothing to stop, and creating it here would block the caller's thread on the
+        // multi-second libVLC initialisation.
+        if (!componentDelegate.isInitialized()) return
+        val player = player ?: return
         player.submit {
             player.controls().stop()
             player.media().reset()
         }
-        _state.update { it.copy(playing = false, positionMs = 0) }
     }
 
     override fun seekTo(positionMs: Long) {
+        _state.update { it.copy(positionMs = positionMs) }
+        if (!componentDelegate.isInitialized()) return
         val player = player ?: return
         player.submit { player.controls().setTime(positionMs) }
-        _state.update { it.copy(positionMs = positionMs) }
     }
 
     override fun clear() {
-        val player = player ?: return
         ticker?.cancel()
         _frame.value = null
         clearRawFrame()
@@ -897,6 +928,8 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
             muted = previous.muted,
             speed = previous.speed
         )
+        if (!componentDelegate.isInitialized()) return
+        val player = player ?: return
         player.submit {
             player.controls().stop()
             player.media().reset()
@@ -904,23 +937,26 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
     }
 
     override fun setVolume(volume: Int) {
-        val player = player ?: return
         val clamped = volume.coerceIn(0, 100)
-        player.submit { player.audio().setVolume(clamped) }
         _state.update { it.copy(volume = clamped) }
+        if (!componentDelegate.isInitialized()) return
+        val player = player ?: return
+        player.submit { player.audio().setVolume(clamped) }
     }
 
     override fun setMuted(muted: Boolean) {
+        _state.update { it.copy(muted = muted) }
+        if (!componentDelegate.isInitialized()) return
         val player = player ?: return
         player.submit { player.audio().setMute(muted) }
-        _state.update { it.copy(muted = muted) }
     }
 
     override fun setSpeed(speed: Float) {
-        val player = player ?: return
         val clamped = speed.coerceIn(0.25f, 4.0f)
-        player.submit { player.controls().setRate(clamped) }
         _state.update { it.copy(speed = clamped) }
+        if (!componentDelegate.isInitialized()) return
+        val player = player ?: return
+        player.submit { player.controls().setRate(clamped) }
     }
 
     override fun release() {
@@ -946,6 +982,21 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
     } catch (exception: Throwable) {
         Logger.e(messageString = "libVLC could not be initialised", throwable = exception)
         null
+    }
+
+    /**
+     * The error shown when the native libVLC bindings could not be initialised. Linux gets an
+     * actionable message, because the Debian package does not bundle libVLC and the player
+     * needs the system package.
+     */
+    private fun unavailableMessage(): String {
+        val linux = System.getProperty("os.name").orEmpty().lowercase().contains("linux")
+        return if (linux) {
+            "libVLC is not available — install the VLC package " +
+                "(for example: sudo apt install vlc)"
+        } else {
+            "libVLC is not available"
+        }
     }
 
     /**
@@ -1027,7 +1078,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
      * libVLC stores the pixels as `0x00RRGGBB` integers. Skia expects the raw bytes of a
      * [ColorType.BGRA_8888] image, so the int array has to be written in little endian byte
      * order; writing it in the default big endian order swaps the red and blue channels and
-     * gives the picture a strong blue tint. The conversion runs on the libVLC render thread.
+     * gives the picture a strong blue tint. The conversion runs on the frame converter thread.
      */
     private fun IntArray.toVideoImage(width: Int, height: Int): ImageBitmap {
         val info = ImageInfo(
@@ -1036,8 +1087,17 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
             colorType = ColorType.BGRA_8888,
             alphaType = ColorAlphaType.OPAQUE
         )
-        val bytes = ByteArray(width * height * 4)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(this, 0, width * height)
+        val pixelCount = width * height
+        val byteCount = pixelCount * 4
+        // The converter is single threaded, so the buffer can be reused; the Skia image copies
+        // the pixels, which makes the reuse safe. A frame that does not fit the budget buffer
+        // (a defensive fallback, the format negotiation caps it) gets its own allocation.
+        val bytes = if (byteCount <= conversionBytes.size) {
+            conversionBytes
+        } else {
+            ByteArray(byteCount)
+        }
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().put(this, 0, pixelCount)
         return org.jetbrains.skia.Image
             .makeRaster(info, bytes, width * 4)
             .toComposeImageBitmap()
@@ -1246,6 +1306,15 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                 }
             }
         }
+    }
+
+    /**
+     * Warms the native bindings right after construction. Creating the factory is the
+     * multi-second part of the first playback, so it is started in the background instead of
+     * being paid on the user interface thread when the first video is opened.
+     */
+    init {
+        scope.launch(Dispatchers.IO) { runCatching { player } }
     }
 
     companion object {

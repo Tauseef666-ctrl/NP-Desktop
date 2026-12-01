@@ -36,7 +36,7 @@ import org.jetbrains.compose.resources.stringResource
 
 /**
  * The update settings of the desktop build: a manual check against the release channel of the
- * app, a status line for its result and the elevated installer run of an available update.
+ * app, a status line for its result and the installation action of an available update.
  */
 @Composable
 fun UpdateSettingsScreen(
@@ -87,11 +87,24 @@ fun UpdateSettingsScreenContent(
                 enabled = !isBusy(status),
                 onClick = onCheckNow
             )
-            if (status is UpdateStatus.Available) {
+            val update = (status as? UpdateStatus.Available)?.update
+            if (update != null) {
                 PreferenceRow(
-                    title = "Download and install update v${status.update.version}",
-                    summary = "The installer is started with administrator rights: Windows " +
-                        "will show the User Account Control prompt — click Yes to allow the update.",
+                    title = when {
+                        update.manual -> "Open the release page for v${update.version}"
+                        else -> "Download and install update v${update.version}"
+                    },
+                    summary = when {
+                        update.manual -> "Your installation cannot be replaced in-app. " +
+                            "Download the build for your distribution from the release page."
+
+                        update.portable -> "The app downloads the new version, verifies its " +
+                            "SHA-256 checksum and restarts automatically. No administrator " +
+                            "rights are needed."
+
+                        else -> "The update is downloaded and installed through the system " +
+                            "package installer. Your system may ask for permission."
+                    },
                     onClick = onInstall
                 )
             }
@@ -107,10 +120,22 @@ fun UpdateSettingsScreenContent(
                 )
             }
             Text(
-                text = "The update is downloaded from the release page of NP Desktop and " +
-                    "installed through the Windows installer. When the installer starts, " +
-                    "Windows will show the User Account Control prompt — click Yes to allow " +
-                    "the update.",
+                text = when {
+                    update?.manual == true -> "The update is downloaded from the release " +
+                        "page of NP Desktop. Install it the same way you installed the " +
+                        "current version; your settings and downloads stay untouched."
+
+                    update?.portable == true -> "The update is downloaded from the release " +
+                        "page of NP Desktop, verified against the published SHA-256 " +
+                        "checksum and unpacked next to the running app. NP Desktop " +
+                        "restarts itself to finish the update; your settings and downloads " +
+                        "stay untouched."
+
+                    else -> "The update is downloaded from the release page of NP Desktop " +
+                        "and installed through the system package installer. Windows shows " +
+                        "the User Account Control prompt; Debian based Linux distributions " +
+                        "ask for the administrator password."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Start,
@@ -139,13 +164,14 @@ private fun buildStatusSummary(status: UpdateStatus, currentVersion: String?): S
         "You are already running the latest version" + currentVersion?.let { " ($it)" }.orEmpty()
 
     UpdateStatus.NotAvailable ->
-        "The latest release does not ship a Windows installer yet"
+        "The latest release does not ship an update for this platform yet"
 
-    UpdateStatus.Downloading -> "Downloading the installer\u2026"
-    UpdateStatus.Installing -> "Starting the installer\u2026"
+    UpdateStatus.Downloading -> "Downloading the update\u2026"
+    UpdateStatus.Installing -> "Preparing the update\u2026"
     is UpdateStatus.Installed ->
         "The installer is running. Finish the setup and restart NP Desktop."
 
+    UpdateStatus.Restarting -> "Restarting to finish the update\u2026"
     is UpdateStatus.UpdateFailed -> status.message
     is UpdateStatus.Error -> status.message
 }
@@ -155,4 +181,5 @@ private fun buildStatusSummary(status: UpdateStatus, currentVersion: String?): S
  */
 private fun isBusy(status: UpdateStatus): Boolean = status is UpdateStatus.Checking ||
     status is UpdateStatus.Downloading ||
-    status is UpdateStatus.Installing
+    status is UpdateStatus.Installing ||
+    status is UpdateStatus.Restarting

@@ -41,6 +41,14 @@ jobs:
         run: chmod +x gradlew
         shell: bash
 
+      - name: Install VLC runtime
+        shell: pwsh
+        run: |
+          choco install vlc --yes --no-progress
+          $dll = "C:\Program Files\VideoLAN\VLC\libvlc.dll"
+          if (-not (Test-Path $dll)) { throw "libvlc.dll not found at $dll" }
+          echo "VLC_HOME=C:\Program Files\VideoLAN\VLC" >> $env:GITHUB_ENV
+
       - name: Build MSI installer
         run: ./gradlew.bat :desktopApp:packageMsi --no-daemon --info
         shell: cmd
@@ -101,36 +109,46 @@ jobs:
         shell: bash
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
-            echo "TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+            tag="${{ github.event.inputs.tag }}"
           else
-            echo "TAG=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            tag="${GITHUB_REF#refs/tags/}"
           fi
+          echo "TAG=$tag" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.TAG }}
-          name: "NP Desktop ${{ steps.tag.outputs.TAG }} — Windows"
+          name: "NP Desktop ${{ steps.tag.outputs.TAG }}"
           body: |
-            ## NP Desktop ${{ steps.tag.outputs.TAG }} — Windows Release
+            ## NP Desktop ${{ steps.tag.outputs.TAG }}
 
             ### 📦 Downloads
-            | Platform | File | Format |
-            |----------|------|--------|
-            | Windows x64 | `${{ needs.build-msi.outputs.msi_name || 'NP-Desktop-Windows.msi' }}` | MSI Installer |
+            | Platform | File | Notes |
+            |----------|------|-------|
+            | Windows 10/11 (x64) | `NP-Desktop-${{ steps.tag.outputs.VERSION }}.msi` | Bundles the JRE and VLC |
+            | Debian/Ubuntu (amd64) | `np-desktop_${{ steps.tag.outputs.VERSION }}_amd64.deb` | Requires `vlc` (installed by apt) |
+            | Any Linux (x64) | `np-desktop-${{ steps.tag.outputs.VERSION }}-linux-x64.tar.gz` | Portable app image, updates itself in-app |
+            | Android | `NewPipe_v${{ steps.tag.outputs.VERSION }}.apk` | Phone and Android TV |
 
             ### 🔒 Verification
+            Every asset ships with a SHA-256 checksum file:
+            `checksums-windows-sha256.txt`, `checksums-linux-sha256.txt` or
+            `checksums-apk-sha256.txt`.
+
+            ```bash
+            sha256sum -c checksums-linux-sha256.txt   # Linux
             ```
-            SHA-256 checksum is included in checksums-windows-sha256.txt
-            ```
-            Verify your download:
             ```powershell
-            (Get-FileHash .\*.msi -Algorithm SHA256).Hash
+            (Get-FileHash .\*.msi -Algorithm SHA256).Hash   # Windows
             ```
 
             ### ⚙️ System Requirements
-            - Windows 10/11 (x64)
-            - JDK 21 runtime (bundled in installer)
+            - Windows 10/11 (x64), JRE and VLC bundled
+            - Linux x64 with the VLC runtime (`sudo apt install vlc`,
+              `sudo pacman -S vlc`, `sudo dnf install vlc`)
+            - Android 6.0 or newer
 
             ### 📝 What's Included
             - Modern desktop UI with Compose Desktop
@@ -138,6 +156,8 @@ jobs:
             - YouTube-like keyboard shortcuts
             - Download manager, local history & subscriptions
             - Multi-service: YouTube, SoundCloud, PeerTube, Bandcamp, media.ccc.de
+            - In-app updates: `msiexec` on Windows, the `.deb` on Debian based Linux, a
+              self-replacing portable app image on every other distribution
 
             ---
             Built with ❤️ from [NewPipe](https://github.com/TeamNewPipe/NewPipe)

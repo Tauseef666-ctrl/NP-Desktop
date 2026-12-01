@@ -104,7 +104,7 @@ A few of the problems this project solves that go beyond wrapping a media player
 
 ## Installation
 
-Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, or an Android APK. SHA-256 checksums are published alongside each release.
+Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, the portable `linux-x64.tar.gz` for every other Linux distribution, or an Android APK. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app.
 
 Step-by-step instructions, including how to handle the Windows SmartScreen warning for unsigned installers, are in [INSTALL.md](INSTALL.md).
 
@@ -135,13 +135,23 @@ The installer is written to `desktopApp/build/compose/binaries/`. For a quick lo
 gradlew.bat --no-configuration-cache :desktopApp:createDistributable
 ```
 
-### Linux (Debian/Ubuntu)
+### Linux
+
+Debian/Ubuntu package:
 
 ```bash
 ./gradlew --no-configuration-cache :desktopApp:packageDeb
 ```
 
-The package is written to `desktopApp/build/compose/binaries/`.
+Portable app image (any distribution):
+
+```bash
+./gradlew --no-configuration-cache :desktopApp:createReleaseDistributable
+tar -czf np-desktop-linux-x64.tar.gz -C desktopApp/build/compose/binaries/main-release/app/NP-Desktop .
+```
+
+The package is written to `desktopApp/build/compose/binaries/`. The portable archive is the
+asset the in-app updater replaces itself with on non-Debian distributions.
 
 ### Android / Android TV
 

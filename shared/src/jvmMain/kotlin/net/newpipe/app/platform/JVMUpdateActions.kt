@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * The desktop updater: the version comparison runs against the packaged version the desktop
  * module passes into [UpdateService] at startup, skipped versions are remembered in the shared
- * settings store and the installer runs elevated as soon as the user confirms.
+ * settings store and the platform installation starts as soon as the user confirms.
  */
 @Singleton(binds = [UpdateActions::class])
 class JVMUpdateActions(private val settings: Settings) : UpdateActions {

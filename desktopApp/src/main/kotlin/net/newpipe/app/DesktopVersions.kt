@@ -17,5 +17,5 @@ package net.newpipe.app
  */
 object DesktopVersions {
 
-    const val APP_VERSION = "0.25.6"
+    const val APP_VERSION = "0.25.8"
 }

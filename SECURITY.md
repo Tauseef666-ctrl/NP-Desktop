@@ -9,7 +9,7 @@
 
 | Version | Supported |
 | --- | --- |
-| Latest release of the v0.25.x series (currently v0.25.6) | Yes |
+| Latest release of the v0.25.x series (currently v0.25.8) | Yes |
 | Older releases | No — please upgrade to the latest release |
 
 ## Reporting a Vulnerability

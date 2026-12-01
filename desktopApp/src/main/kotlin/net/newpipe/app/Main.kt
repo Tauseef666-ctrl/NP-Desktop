@@ -51,6 +51,7 @@ import kotlinx.coroutines.withContext
 import net.newpipe.app.composable.VideoPlayer
 import net.newpipe.app.navigation.Destination
 import net.newpipe.app.platform.PopupWindowBounds
+import net.newpipe.app.platform.UpdateStatus
 import net.newpipe.app.platform.applyDarkTitlebarToWindow
 import net.newpipe.app.platform.loadPopupWindowBounds
 import net.newpipe.app.platform.savePopupWindowBounds
@@ -85,7 +86,18 @@ fun main() {
         .maxSizeBytes(256L * 1024 * 1024)
         .build()
     application {
-    // A generous image cache serves thumbnails from memory on revisit and from disk after a
+        // The portable updater has unpacked the new version next to the running app image and
+        // waits for this process to exit before it swaps the directories and starts the new
+        // build. Give the dialog a moment to appear, then close the app cleanly.
+        val updaterStatus by UpdateService.status.collectAsState()
+        LaunchedEffect(updaterStatus) {
+            if (updaterStatus is UpdateStatus.Restarting) {
+                delay(2_000)
+                exitApplication()
+            }
+        }
+
+        // A generous image cache serves thumbnails from memory on revisit and from disk after a
     // restart, so scrolling through the feed or reopening the app no longer refetches every
     // picture.
     setSingletonImageLoaderFactory { context ->
@@ -377,20 +389,32 @@ private fun popupWindowState(): WindowState {
  * Writes the current geometry of the popup window state into the desktop settings.
  */
 private fun persistPopupWindowState(state: WindowState) {
-    runCatching {
-        val size = state.size
-        val position = state.position
-        savePopupWindowBounds(
-            PopupWindowBounds(
-                x = if (position.isSpecified) position.x.value else 0f,
-                y = if (position.isSpecified) position.y.value else 0f,
-                width = size.width.value,
-                height = size.height.value,
-                maximized = state.placement == WindowPlacement.Maximized,
-                hasPosition = position.isSpecified
-            )
-        )
-    }
+    runCatching { savePopupWindowBounds(popupBoundsOf(state)) }
+}
+
+/**
+ * The persisted geometry of [state]; captured on the UI thread so the background writer never
+ * reads Compose window state off the composition thread.
+ */
+private fun popupBoundsOf(state: WindowState): PopupWindowBounds {
+    val size = state.size
+    val position = state.position
+    return PopupWindowBounds(
+        x = if (position.isSpecified) position.x.value else 0f,
+        y = if (position.isSpecified) position.y.value else 0f,
+        width = size.width.value,
+        height = size.height.value,
+        maximized = state.placement == WindowPlacement.Maximized,
+        hasPosition = position.isSpecified
+    )
+}
+
+/**
+ * The single background writer of the popup geometry; a settings write is file I/O and must not
+ * run on the UI thread, where it makes dragging the floating player stutter.
+ */
+private val popupGeometryWriter = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "np-popup-geometry").apply { isDaemon = true }
 }
 
 /**
@@ -401,7 +425,8 @@ private fun saveThrottled(state: WindowState, lastSaved: LongArray) {
     val now = System.currentTimeMillis()
     if (now - lastSaved[0] >= 800L) {
         lastSaved[0] = now
-        persistPopupWindowState(state)
+        val bounds = popupBoundsOf(state)
+        popupGeometryWriter.execute { runCatching { savePopupWindowBounds(bounds) } }
     }
 }
 

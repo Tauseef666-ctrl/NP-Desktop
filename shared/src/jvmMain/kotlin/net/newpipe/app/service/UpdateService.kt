@@ -24,6 +24,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,24 +32,60 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * The in-app updater of the desktop build.
  *
- * The latest GitHub release of the fork is looked up, the bundled Windows installer (`msi`) is
- * downloaded into the temporary folder and started elevated through `msiexec`. The elevation with
- * the User Account Control prompt is expected: every dialog tells the user about it before the
- * installer is started. All failures stay inside the status flows or the logs, so the background
- * check can never take the startup down; the dialogs are only driven by the status values.
+ * The latest GitHub release of the fork is looked up and the best asset of the running platform
+ * is downloaded into the temporary folder, verified against the published SHA-256 checksum and
+ * installed:
+ *
+ * - Windows downloads the `msi` and starts it through `msiexec` (User Account Control prompt).
+ * - Linux app images that live in a user-writable directory (the portable tarball, a manually
+ *   extracted app image) download the `linux-x64.tar.gz` archive, stage it next to the app and
+ *   restart the app, which swaps the directory without root permissions.
+ * - Debian based distributions with a system-wide installation download the `deb` and open it
+ *   with the desktop package installer, or install it through `pkexec dpkg -i` (polkit prompt).
+ * - Other distributions are sent to the release page: a Debian package cannot be installed on
+ *   Arch, Fedora or openSUSE.
+ *
+ * All failures stay inside the status flows or the logs, so the background check can never take
+ * the startup down; the dialogs are only driven by the status values.
  */
 object UpdateService {
 
     private const val RELEASE_URL =
         "https://api.github.com/repos/Tauseef666-ctrl/NP-Desktop/releases/latest"
     private const val RELEASE_ACCEPT = "application/vnd.github+json"
-    private const val INSTALLER_PREFIX = "NP-Desktop-"
-    private const val INSTALLER_SUFFIX = ".msi"
-    private const val CHECKSUM_SUFFIX = "checksums-windows-sha256.txt"
     private const val USER_AGENT_FALLBACK = "NP-Desktop"
+
+    /** The platform of the running desktop build, read once from the JVM system property. */
+    private val osName = System.getProperty("os.name").orEmpty().lowercase()
+
+    private val isWindows = osName.contains("win")
+
+    private val isLinux = osName.contains("linux")
+
+    /**
+     * Whether the running distribution installs Debian packages. Only Debian, Ubuntu and their
+     * derivatives have dpkg; Arch, Fedora, openSUSE and others cannot install the `.deb` asset.
+     */
+    private val isDebianBased: Boolean by lazy { detectDebianBased() }
+
+    /**
+     * The root of the packaged app image, derived from the launcher jpackage starts. `null` for
+     * development launches, where there is no directory that could be replaced by an update.
+     */
+    private val appImageDirectory: File? by lazy { detectAppImageDirectory() }
 
     /** Bytes copied between two progress emissions (16 KiB keeps the UI smooth). */
     private const val PROGRESS_CHUNK = 16 * 1024
+
+    /**
+     * The private directory of this update run: a randomly named directory created with the
+     * permissions of a temporary directory, so a predictable path in the shared system temp
+     * directory cannot be pre-created or replaced by another local user.
+     */
+    private val updateDirectory: File by lazy {
+        runCatching { Files.createTempDirectory("np-desktop-update").toFile() }
+            .getOrElse { tempDirectory() }
+    }
 
     private val updaterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -61,7 +98,7 @@ object UpdateService {
 
     /**
      * The version of the running desktop build that the desktop module passes in at startup,
-     * for example `0.25.6`; empty when the app runs unpackaged (development launches).
+     * for example `0.25.8`; empty when the app runs unpackaged (development launches).
      */
     @Volatile
     var appVersion: String = ""
@@ -78,7 +115,7 @@ object UpdateService {
     /** Whether a release lookup is running, so concurrent checks cannot interleave. */
     private val checking = AtomicBoolean(false)
 
-    /** Whether the download with the following installer start is running. */
+    /** Whether the download with the following installation is running. */
     private val installing = AtomicBoolean(false)
 
     /**
@@ -119,8 +156,8 @@ object UpdateService {
     }
 
     /**
-     * Downloads the installer of [info] into the temporary folder and starts the elevated
-     * Windows installer. Runs asynchronously; the status flow follows every step.
+     * Downloads the update of [info] into the temporary folder and hands it to the platform
+     * installation. Runs asynchronously; the status flow follows every step.
      */
     fun downloadInstall(info: UpdateInfo) {
         if (!installing.compareAndSet(false, true)) {
@@ -128,7 +165,7 @@ object UpdateService {
             return
         }
         updaterScope.launch {
-            runCatching { downloadAndLaunch(info) }
+            runCatching { downloadAndInstall(info) }
                 .onFailure { failure ->
                     Logger.w(messageString = "The update installation failed", throwable = failure)
                     updateStatus(UpdateStatus.UpdateFailed(describe(failure)))
@@ -165,23 +202,106 @@ object UpdateService {
         }
         val version = tag.removePrefix("v").removePrefix("V")
         val assets = release["assets"] as? JsonArray ?: JsonArray(emptyList())
-        val installerUrl = installerAssetUrl(assets)
-        val checksumUrl = checksumAssetUrl(assets)
         val releaseUrl = release["html_url"]?.jsonPrimitive?.contentOrNull
 
         when {
             // Same or older version: the user is already up to date, nothing to announce
             !isNewer(version, appVersion) -> UpdateStatus.UpToDate
-            installerUrl == null -> UpdateStatus.NotAvailable
-            else -> UpdateStatus.Available(
-                UpdateInfo(
+            else -> {
+                val info = resolveUpdate(version, releaseUrl, assets)
+                if (info == null) UpdateStatus.NotAvailable else UpdateStatus.Available(info)
+            }
+        }
+    }
+
+    /**
+     * Picks the update that fits the running platform and installation layout, or `null` when
+     * the release publishes nothing this build can install.
+     */
+    private fun resolveUpdate(
+        version: String,
+        releaseUrl: String?,
+        assets: JsonArray
+    ): UpdateInfo? = when {
+        isWindows -> windowsUpdate(version, releaseUrl, assets)
+        isLinux -> linuxUpdate(version, releaseUrl, assets)
+        else -> null
+    }
+
+    /**
+     * The Windows updater always installs the MSI, which bundles its own runtime and VLC.
+     */
+    private fun windowsUpdate(
+        version: String,
+        releaseUrl: String?,
+        assets: JsonArray
+    ): UpdateInfo? {
+        val installerUrl = assetUrl(assets) { name ->
+            name.startsWith("NP-Desktop-", ignoreCase = true) &&
+                name.endsWith(".msi", ignoreCase = true)
+        } ?: return null
+        return UpdateInfo(
+            version = version,
+            releaseUrl = releaseUrl,
+            installerUrl = installerUrl,
+            checksumUrl = checksumAssetUrl(assets)
+        )
+    }
+
+    /**
+     * The Linux updater has three strategies, in this order:
+     *
+     * 1. A packaged app image in a user-writable directory updates itself from the portable
+     *    tarball. This works on every distribution and needs neither root nor a package manager.
+     * 2. A Debian based system without a writable app image installs the `.deb` through dpkg.
+     * 3. Anything else (Arch, Fedora, openSUSE, a read-only install) opens the release page,
+     *    because a `.deb` asset is useless there.
+     */
+    private fun linuxUpdate(
+        version: String,
+        releaseUrl: String?,
+        assets: JsonArray
+    ): UpdateInfo? {
+        val appDir = appImageDirectory
+        if (appDir != null && appDir.canWrite()) {
+            val portableUrl = portableAssetUrl(assets)
+            if (portableUrl != null) {
+                return UpdateInfo(
+                    version = version,
+                    releaseUrl = releaseUrl,
+                    installerUrl = portableUrl,
+                    checksumUrl = checksumAssetUrl(assets),
+                    portable = true
+                )
+            }
+            return manualUpdate(version, releaseUrl)
+        }
+        if (isDebianBased) {
+            val installerUrl = debAssetUrl(assets)
+            if (installerUrl != null) {
+                return UpdateInfo(
                     version = version,
                     releaseUrl = releaseUrl,
                     installerUrl = installerUrl,
-                    checksumUrl = checksumUrl
+                    checksumUrl = checksumAssetUrl(assets)
                 )
-            )
+            }
         }
+        return manualUpdate(version, releaseUrl)
+    }
+
+    /**
+     * An update the user fetches from the release page, for platforms without an installable
+     * package (or when the release lacks the asset that would fit the installation).
+     */
+    private fun manualUpdate(version: String, releaseUrl: String?): UpdateInfo? {
+        if (releaseUrl.isNullOrBlank()) return null
+        return UpdateInfo(
+            version = version,
+            releaseUrl = releaseUrl,
+            installerUrl = releaseUrl,
+            manual = true
+        )
     }
 
     /**
@@ -206,44 +326,63 @@ object UpdateService {
     }
 
     /**
-     * Finds the Windows installer asset of the release. Only the project's own installer names
-     * are accepted (`NP-Desktop-<version>.msi`) — an arbitrary `.msi` asset of some other chore
-     * must never be executed on the user's machine.
+     * Finds the first release asset whose file name matches [predicate]. Only the project's own
+     * asset names are accepted — an arbitrary asset of some other project must never be
+     * executed on the user's machine.
      */
-    private fun installerAssetUrl(assets: JsonArray): String? =
+    private fun assetUrl(assets: JsonArray, predicate: (String) -> Boolean): String? =
         assets.asSequence()
-            .map { element -> runCatching { element.jsonObject }.getOrNull() }
-            .filterNotNull()
+            .mapNotNull { element -> runCatching { element.jsonObject }.getOrNull() }
             .firstOrNull { asset ->
-                val name = asset["name"]?.jsonPrimitive?.contentOrNull ?: ""
-                name.startsWith(INSTALLER_PREFIX, ignoreCase = true) &&
-                    name.endsWith(INSTALLER_SUFFIX, ignoreCase = true)
+                predicate(asset["name"]?.jsonPrimitive?.contentOrNull ?: "")
             }
             ?.get("browser_download_url")
             ?.jsonPrimitive
             ?.contentOrNull
 
     /**
-     * Finds the SHA-256 checksum file of the release, which the release workflow publishes
-     * alongside the installer. The updater refuses to install without it.
+     * Finds the Debian package that matches the architecture of the running JVM. The release
+     * publishes one package per architecture; picking a foreign one would download a package
+     * that `dpkg` refuses to install.
      */
-    private fun checksumAssetUrl(assets: JsonArray): String? =
-        assets.asSequence()
-            .map { element -> runCatching { element.jsonObject }.getOrNull() }
-            .filterNotNull()
-            .firstOrNull { asset ->
-                (asset["name"]?.jsonPrimitive?.contentOrNull ?: "")
-                    .endsWith(CHECKSUM_SUFFIX, ignoreCase = true)
-            }
-            ?.get("browser_download_url")
-            ?.jsonPrimitive
-            ?.contentOrNull
+    private fun debAssetUrl(assets: JsonArray): String? = assetUrl(assets) { name ->
+        matchesLinuxDeb(name, System.getProperty("os.arch").orEmpty().lowercase())
+    }
 
     /**
-     * Downloads the installer into the temporary directory, publishes the byte progress and then
-     * starts the elevated installer, keeping the app open in the meanwhile.
+     * Finds the portable app-image archive of the running architecture. The archive is a flat
+     * app image (`bin/`, `lib/`, …) that can replace an existing installation directly.
      */
-    private suspend fun downloadAndLaunch(info: UpdateInfo) = withContext(Dispatchers.IO) {
+    private fun portableAssetUrl(assets: JsonArray): String? {
+        val architecture = portableArchitectureOf(System.getProperty("os.arch").orEmpty())
+        return assetUrl(assets) { name ->
+            matchesPortableLinuxArchive(name, architecture)
+        }
+    }
+
+    /**
+     * Finds the SHA-256 checksum file the release publishes alongside the assets of this
+     * platform. The updater refuses to install without it.
+     */
+    private fun checksumAssetUrl(assets: JsonArray): String? {
+        val suffix = when {
+            isWindows -> "checksums-windows-sha256.txt"
+            isLinux -> "checksums-linux-sha256.txt"
+            else -> return null
+        }
+        return assetUrl(assets) { name -> name.endsWith(suffix, ignoreCase = true) }
+    }
+
+    /**
+     * Downloads the update, verifies it and hands it to the installation strategy of [info]:
+     * the release page for manual updates, the portable directory swap, the Debian package or
+     * the MSI.
+     */
+    private suspend fun downloadAndInstall(info: UpdateInfo) = withContext(Dispatchers.IO) {
+        if (info.manual) {
+            openReleasePage(info)
+            return@withContext
+        }
         val target = installerTarget(info)
         status.value = UpdateStatus.Downloading
         progress.value = null
@@ -254,9 +393,9 @@ object UpdateService {
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("The installer could not be downloaded (HTTP ${response.code})")
+                throw IOException("The update could not be downloaded (HTTP ${response.code})")
             }
-            val body = response.body ?: throw IOException("The installer response was empty")
+            val body = response.body ?: throw IOException("The update response was empty")
             val contentLength = body.contentLength().takeIf { length -> length >= 0 }
             target.delete() // remove a stale download of an earlier, interrupted attempt
             body.byteStream().use { input ->
@@ -276,23 +415,49 @@ object UpdateService {
 
         status.value = UpdateStatus.Installing
         verifyChecksum(target, info.checksumUrl)
-        launchElevatedInstaller(target)
-        updateStatus(UpdateStatus.Installed(target.absolutePath))
+        if (info.portable) {
+            launchPortableUpdate(target, info.version)
+        } else {
+            launchInstaller(target)
+            updateStatus(UpdateStatus.Installed(target.absolutePath))
+        }
     }
 
     /**
-     * Verifies the downloaded installer against the SHA-256 checksum file the release
-     * publishes, before the installer is ever started. A mismatch, a missing checksum file or
-     * a missing entry for the installer aborts the installation and deletes the download — an
-     * unverified installer must never run elevated on the user's machine.
+     * Opens the release page of a manual update in the default browser and closes the dialog.
      */
-    private fun verifyChecksum(installer: File, checksumUrl: String?) {
-        val expected = checksumUrl?.let { url -> expectedChecksumOf(installer.name, url) }
+    private fun openReleasePage(info: UpdateInfo) {
+        val url = info.releaseUrl ?: throw IOException("The release page is unknown")
+        val command = when {
+            isWindows -> listOf("rundll32", "url.dll,FileProtocolHandler", url)
+            isLinux -> listOf("xdg-open", url)
+            else -> listOf("open", url)
+        }
+        val process = runCatching {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        }.getOrElse { failure ->
+            throw IOException("The release page could not be opened in the browser", failure)
+        }
+        process.inputStream.bufferedReader().forEachLine { }
+        if (process.waitFor() != 0) {
+            throw IOException("The release page could not be opened in the browser")
+        }
+        updateStatus(UpdateStatus.Idle)
+    }
+
+    /**
+     * Verifies the downloaded update against the SHA-256 checksum file the release publishes,
+     * before it is ever applied. A mismatch, a missing checksum file or a missing entry for the
+     * download aborts the installation and deletes the file — an unverified update must never
+     * replace the application.
+     */
+    private fun verifyChecksum(download: File, checksumUrl: String?) {
+        val expected = checksumUrl?.let { url -> expectedChecksumOf(download.name, url) }
             ?: throw IOException(
                 "The update was aborted: the release publishes no SHA-256 checksums file, " +
-                    "so the installer cannot be verified"
+                    "so the download cannot be verified"
             )
-        val actual = installer.inputStream().use { stream ->
+        val actual = download.inputStream().use { stream ->
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(PROGRESS_CHUNK)
             while (true) {
@@ -303,9 +468,9 @@ object UpdateService {
             digest.digest().joinToString("") { byte -> "%02x".format(byte) }
         }
         if (!actual.equals(expected, ignoreCase = true)) {
-            installer.delete()
+            download.delete()
             throw IOException(
-                "The update was aborted: the downloaded installer does not match the " +
+                "The update was aborted: the downloaded file does not match the " +
                     "published checksum (expected $expected, got $actual)"
             )
         }
@@ -342,11 +507,26 @@ object UpdateService {
     }
 
     /**
+     * Starts the downloaded package through the platform's own mechanism: `msiexec` with the
+     * User Account Control prompt on Windows, the desktop package installer (`xdg-open`) or
+     * `pkexec dpkg -i` on Debian based Linux.
+     */
+    private fun launchInstaller(installer: File) {
+        when {
+            isWindows -> launchWindowsInstaller(installer)
+            isLinux -> launchLinuxInstaller(installer)
+            else -> throw IOException(
+                "The update was cancelled: this platform has no supported installer"
+            )
+        }
+    }
+
+    /**
      * Runs the downloaded MSI elevated through `msiexec` in quiet mode with the final success
      * dialog (`/qn+`): Windows asks for confirmation with the User Account Control prompt, and a
      * declined prompt makes the PowerShell layer exit with a failure code.
      */
-    private fun launchElevatedInstaller(installer: File) {
+    private fun launchWindowsInstaller(installer: File) {
         val path = installer.absolutePath.replace("'", "")
         val script = "Start-Process msiexec -ArgumentList '/i','$path','/qn+','/norestart' -Verb RunAs"
         val process = ProcessBuilder("powershell", "-NoProfile", "-Command", script)
@@ -370,14 +550,186 @@ object UpdateService {
     }
 
     /**
-     * The temporary file the installer is downloaded to, named after the release asset.
+     * Opens the downloaded Debian package with the desktop's software installer, which shows
+     * its own progress and asks for the administrator password itself. When no handler is
+     * available (a minimal desktop, a headless session), the package is installed directly
+     * through `pkexec dpkg -i`, whose polkit prompt asks for the password.
+     */
+    private fun launchLinuxInstaller(installer: File) {
+        val opened = runCatching {
+            val process = ProcessBuilder("xdg-open", installer.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val output = StringBuilder()
+            process.inputStream.bufferedReader().forEachLine { line -> output.appendLine(line) }
+            val exit = process.waitFor()
+            if (exit != 0) {
+                Logger.w(
+                    messageString = "xdg-open could not open the package (exit $exit): " +
+                        output.toString().trim().takeLast(200)
+                )
+            }
+            exit == 0
+        }.getOrDefault(false)
+        if (opened) return
+
+        val process = ProcessBuilder("pkexec", "dpkg", "-i", installer.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        val output = StringBuilder()
+        process.inputStream.bufferedReader().forEachLine { line -> output.appendLine(line) }
+        val exit = process.waitFor()
+        if (exit != 0) {
+            val details = output.toString().trim().takeLast(200)
+            throw IOException(
+                if (details.isEmpty()) {
+                    "The update was cancelled: the administrator prompt was declined or " +
+                        "the Debian package could not be installed"
+                } else {
+                    "The update was cancelled: the administrator prompt was declined or " +
+                        "the Debian package could not be installed ($details)"
+                }
+            )
+        }
+    }
+
+    /**
+     * Unpacks the portable archive next to the running app image and starts a small detached
+     * helper that waits for this process to exit, swaps the directories and relaunches the app.
+     *
+     * The unpacked files are staged first, so a broken archive aborts the update while the
+     * running installation is still intact. The directory swap itself happens after exit, when
+     * no jar of the old version is open any more; a failed swap restores the previous directory.
+     */
+    private fun launchPortableUpdate(archive: File, version: String) {
+        val appDir = appImageDirectory?.takeIf { directory -> directory.canWrite() }
+            ?: throw IOException(
+                "The update was cancelled: the application directory is not writable"
+            )
+        val parent = appDir.parentFile
+            ?: throw IOException("The update was cancelled: the application directory is invalid")
+        val staged = File(parent, "${appDir.name}.update")
+        val backup = File(parent, "${appDir.name}.old")
+
+        staged.deleteRecursively()
+        backup.deleteRecursively()
+        if (!staged.mkdirs()) {
+            throw IOException(
+                "The update was cancelled: the new version could not be staged next to the app"
+            )
+        }
+
+        val extract = ProcessBuilder("tar", "-xzf", archive.absolutePath, "-C", staged.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+        val output = StringBuilder()
+        extract.inputStream.bufferedReader().forEachLine { line -> output.appendLine(line) }
+        val exit = extract.waitFor()
+        val launcher = File(staged, "bin/NP-Desktop")
+        if (exit != 0 || !launcher.isFile) {
+            staged.deleteRecursively()
+            val details = output.toString().trim().takeLast(200)
+            throw IOException(
+                if (details.isEmpty()) {
+                    "The update was cancelled: the downloaded archive could not be unpacked"
+                } else {
+                    "The update was cancelled: the downloaded archive could not be unpacked " +
+                        "($details)"
+                }
+            )
+        }
+        launcher.setExecutable(true)
+
+        val script = File.createTempFile("np-desktop-update-$version-", ".sh", updateDirectory)
+        script.writeText(RESTART_SCRIPT)
+        script.setExecutable(true)
+        val pid = ProcessHandle.current().pid().toString()
+        val shell = listOf(
+            "/bin/sh",
+            script.absolutePath,
+            pid,
+            appDir.absolutePath,
+            staged.absolutePath,
+            backup.absolutePath,
+            archive.absolutePath
+        )
+
+        fun startHelper(command: List<String>): Process = ProcessBuilder(command)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+
+        try {
+            // `setsid` moves the helper into its own session, so closing the terminal that
+            // started the app cannot take the update down with it. The fallback still works on
+            // systems without util-linux.
+            runCatching { startHelper(listOf("setsid") + shell) }
+                .getOrElse { startHelper(shell) }
+        } catch (failure: IOException) {
+            staged.deleteRecursively()
+            throw IOException(
+                "The update was cancelled: the restart helper could not be started",
+                failure
+            )
+        }
+        updateStatus(UpdateStatus.Restarting)
+    }
+
+    /**
+     * The temporary file the update is downloaded to, named after the release asset so the
+     * checksum file entry can be matched by name.
      */
     private fun installerTarget(info: UpdateInfo): File {
+        val suffix = when {
+            info.portable -> ".tar.gz"
+            isWindows -> ".msi"
+            isLinux -> ".deb"
+            else -> ".bin"
+        }
         val name = info.installerUrl.substringBeforeLast('?')
             .substringAfterLast('/')
-            .takeIf { it.endsWith(INSTALLER_SUFFIX, ignoreCase = true) }
-            ?: "NP-Desktop-${info.version}.msi"
-        return File(tempDirectory(), name)
+            .takeIf { it.endsWith(suffix, ignoreCase = true) }
+            ?: when {
+                info.portable -> "np-desktop-${info.version}-linux-" +
+                    "${portableArchitectureOf(System.getProperty("os.arch").orEmpty())}$suffix"
+                isWindows -> "NP-Desktop-${info.version}$suffix"
+                isLinux -> "np-desktop_${info.version}_amd64$suffix"
+                else -> "np-desktop-${info.version}$suffix"
+            }
+        return File(updateDirectory, name)
+    }
+
+    /**
+     * The root directory of the packaged app image. jpackage exposes the launcher path as the
+     * `jpackage.app-path` property; the running command is the fallback when the property is
+     * missing.
+     */
+    private fun detectAppImageDirectory(): File? {
+        val command = System.getProperty("jpackage.app-path")
+            ?.takeIf { path -> path.isNotBlank() }
+            ?: ProcessHandle.current().info().command().orElse(null)
+            ?: return null
+        val launcher = File(command)
+        val bin = launcher.parentFile ?: return null
+        if (!bin.name.equals("bin", ignoreCase = true)) return null
+        val root = bin.parentFile ?: return null
+        return root.takeIf { File(it, "bin/${launcher.name}").isFile }
+    }
+
+    /**
+     * Whether the running Linux system is Debian based, detected through the marker file of
+     * Debian and its derivatives and the `ID`/`ID_LIKE` fields of `os-release`.
+     */
+    private fun detectDebianBased(): Boolean {
+        if (File("/etc/debian_version").isFile) return true
+        val osRelease = runCatching { File("/etc/os-release").readText() }.getOrNull()
+            ?: return false
+        return osRelease.lineSequence().any { line ->
+            val entry = line.trim()
+            (entry.startsWith("ID=") || entry.startsWith("ID_LIKE=")) &&
+                (entry.contains("debian", ignoreCase = true) ||
+                    entry.contains("ubuntu", ignoreCase = true))
+        }
     }
 
     /**
@@ -436,4 +788,76 @@ object UpdateService {
         .removePrefix("V")
         .split('.')
         .map { component -> component.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+
+    /**
+     * The POSIX shell helper of the portable update. Parameters: the PID of the running app, the
+     * application directory, the staged directory, the backup directory and the archive.
+     */
+    private val RESTART_SCRIPT = """
+        #!/bin/sh
+        # Waits for NP Desktop to quit, swaps the staged app image in and starts the new build.
+        pid="${'$'}1"
+        app="${'$'}2"
+        staged="${'$'}3"
+        backup="${'$'}4"
+        archive="${'$'}5"
+        while kill -0 "${'$'}pid" 2>/dev/null; do
+            # A not yet reaped process still answers kill -0; its zombie state means it is gone.
+            case "$(ps -o stat= -p "${'$'}pid" 2>/dev/null)" in
+                Z*) break ;;
+            esac
+            sleep 0.3
+        done
+        if [ -e "${'$'}app" ]; then
+            rm -rf "${'$'}backup"
+            mv "${'$'}app" "${'$'}backup" || exit 1
+        fi
+        if mv "${'$'}staged" "${'$'}app"; then
+            rm -rf "${'$'}backup"
+        else
+            [ -e "${'$'}backup" ] && mv "${'$'}backup" "${'$'}app"
+            exit 1
+        fi
+        rm -f "${'$'}archive"
+        rm -f "${'$'}0"
+        nohup "${'$'}app/bin/NP-Desktop" >/dev/null 2>&1 &
+    """.trimIndent()
 }
+
+/**
+ * Whether [name] is the portable Linux app-image archive for [architecture]. The updater only
+ * downloads an archive that matches both the project's naming and the running architecture.
+ */
+internal fun matchesPortableLinuxArchive(name: String, architecture: String): Boolean =
+    name.startsWith("np-desktop-", ignoreCase = true) &&
+        name.endsWith("-linux-$architecture.tar.gz", ignoreCase = true)
+
+/**
+ * Whether [name] is a Debian package that targets [jvmArch]. The release publishes one package
+ * per architecture; picking a foreign one would download a package that `dpkg` refuses.
+ */
+internal fun matchesLinuxDeb(name: String, jvmArch: String): Boolean {
+    val expected = when {
+        jvmArch.contains("aarch64") || jvmArch.contains("arm64") -> "arm64"
+        jvmArch.contains("64") -> "amd64"
+        // An unknown architecture cannot be matched reliably; accept the package and let dpkg
+        // decide, instead of hiding the update completely.
+        else -> return name.startsWith("np-desktop_", ignoreCase = true) &&
+            name.endsWith(".deb", ignoreCase = true)
+    }
+    return name.startsWith("np-desktop_", ignoreCase = true) &&
+        name.endsWith(".deb", ignoreCase = true) &&
+        name.contains(expected, ignoreCase = true)
+}
+
+/**
+ * The architecture label the portable Linux archive names use, derived from the JVM's `os.arch`.
+ */
+internal fun portableArchitectureOf(jvmArch: String): String =
+    if (jvmArch.contains("aarch64", ignoreCase = true) ||
+        jvmArch.contains("arm64", ignoreCase = true)
+    ) {
+        "arm64"
+    } else {
+        "x64"
+    }
