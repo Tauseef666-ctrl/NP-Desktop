@@ -61,6 +61,12 @@ sealed interface UpdateStatus {
     /** The latest release does not ship an installer for the running platform. */
     data object NotAvailable : UpdateStatus
 
+    /**
+     * Updates are managed outside the app, for example by Flatpak. The message explains the
+     * command the user has to run; the app never downloads or replaces its own files.
+     */
+    data class Managed(val message: String) : UpdateStatus
+
     /** An installer download is running; see the sibling progress flow. */
     data object Downloading : UpdateStatus
 

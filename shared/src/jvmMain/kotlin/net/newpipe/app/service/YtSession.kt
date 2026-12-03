@@ -5,6 +5,7 @@
 
 package net.newpipe.app.service
 
+import net.newpipe.app.platform.DesktopPaths
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Properties
@@ -21,11 +22,27 @@ import java.util.Properties
 object YtSession {
 
     private val file: File
-        get() {
-            val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
-                ?: System.getProperty("user.home") ?: "."
-            return File(File(appData, "NP-Desktop"), "yt-session.properties")
+        get() = File(DesktopPaths.configDir(), "yt-session.properties")
+
+    @Volatile
+    private var migrated = false
+
+    /**
+     * Moves the session file of a pre-0.26 Linux installation from `~/NP-Desktop` into the XDG
+     * configuration directory. Flatpak starts with an empty sandbox and must not read the old
+     * home path.
+     */
+    private fun migrateLegacy() {
+        if (migrated) return
+        migrated = true
+        if (DesktopPaths.isFlatpak || file.exists()) return
+        val legacy = File(DesktopPaths.legacyLinuxDataDir(), "yt-session.properties")
+        if (!legacy.isFile) return
+        runCatching {
+            file.parentFile?.mkdirs()
+            legacy.copyTo(file, overwrite = false)
         }
+    }
 
     /** Cookie names that are relevant for the InnerTube playback flow. */
     private val RELEVANT_COOKIES = setOf(
@@ -45,6 +62,7 @@ object YtSession {
      * The parsed session cookies, reloaded from the file when it changed on disk.
      */
     fun cookies(): Map<String, String> {
+        migrateLegacy()
         val current = file.takeIf { it.exists() }?.lastModified() ?: 0L
         val cache = cached
         if (cache != null && cacheStamp == current) {
@@ -79,6 +97,7 @@ object YtSession {
      * stores the relevant YouTube cookies. Returns the number of stored cookies.
      */
     fun save(paste: String): Int {
+        migrateLegacy()
         val parsed = parsePaste(paste)
         if (parsed.isEmpty()) return 0
 

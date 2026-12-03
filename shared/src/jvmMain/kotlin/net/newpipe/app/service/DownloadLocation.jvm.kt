@@ -5,7 +5,9 @@
 
 package net.newpipe.app.service
 
+import net.newpipe.app.platform.DesktopPaths
 import java.io.File
+import java.util.Properties
 import java.util.prefs.Preferences
 import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
@@ -14,28 +16,74 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * The desktop download folder: the user's choice is stored in the Java preferences, the fallback
- * is `Videos/NewPipe` in the user home.
+ * The desktop download folder: the user's choice is stored next to the other settings, the
+ * fallback is the XDG Downloads folder (or `Videos/NewPipe` where there is none).
+ *
+ * The store used to be `java.util.prefs`; the first read migrates an existing choice so a user
+ * who selected a folder before 0.26 keeps it.
  */
 actual object DownloadLocation {
 
-    private val prefs = Preferences.userNodeForPackage(DownloadLocation::class.java)
     private const val KEY = "download_path"
 
-    actual var directory: String? = prefs.get(KEY, "").ifEmpty { null }
-        set(value) {
-            field = value
-            if (value == null) {
-                prefs.remove(KEY)
-            } else {
-                prefs.put(KEY, value)
+    private val file: File
+        get() = File(DesktopPaths.configDir(), "downloads.properties")
+
+    private val properties = Properties()
+
+    @Volatile
+    private var loaded = false
+
+    private fun load() {
+        if (loaded) return
+        loaded = true
+        if (file.isFile) {
+            runCatching { file.inputStream().use { properties.load(it) } }
+        }
+    }
+
+    private fun store() {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val temporary = File(file.parentFile, file.name + ".tmp")
+            temporary.outputStream().use { properties.store(it, "NP Desktop download folder") }
+            if (!temporary.renameTo(file)) {
+                temporary.copyTo(file, overwrite = true)
+                temporary.delete()
             }
-            prefs.flush()
+        }
+    }
+
+    /**
+     * Reads the folder from the old preference store once and writes it into the file store.
+     */
+    private fun migrateLegacy(): String? {
+        val legacy = runCatching {
+            Preferences.userNodeForPackage(DownloadLocation::class.java).get(KEY, "")
+        }.getOrNull().orEmpty()
+        if (legacy.isBlank()) return null
+        properties.setProperty(KEY, legacy)
+        store()
+        return legacy
+    }
+
+    actual var directory: String?
+        get() {
+            load()
+            return properties.getProperty(KEY)?.takeIf { it.isNotBlank() } ?: migrateLegacy()
+        }
+        set(value) {
+            load()
+            if (value == null) {
+                properties.remove(KEY)
+            } else {
+                properties.setProperty(KEY, value)
+            }
+            store()
         }
 
     actual fun resolve(): String =
-        directory ?: File(System.getProperty("user.home"), "Videos${File.separator}NewPipe")
-            .absolutePath
+        directory ?: DesktopPaths.downloadsDir().absolutePath
 
     /**
      * The desktop offers the Swing folder chooser.

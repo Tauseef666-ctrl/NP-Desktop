@@ -6,6 +6,7 @@
 package net.newpipe.app.service
 
 import co.touchlab.kermit.Logger
+import net.newpipe.app.platform.DesktopPaths
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -978,6 +979,8 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
      */
     private fun createFactory(): MediaPlayerFactory? = try {
         VlcNativeLocator.locate()
+        // The locator points VLC at the plugin tree through VLC_PLUGIN_PATH. The old
+        // --plugin-path argument was removed from libVLC 3.0.24 and only produces warnings.
         MediaPlayerFactory(*LIBRARY_ARGUMENTS)
     } catch (exception: Throwable) {
         Logger.e(messageString = "libVLC could not be initialised", throwable = exception)
@@ -986,14 +989,14 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
 
     /**
      * The error shown when the native libVLC bindings could not be initialised. Linux gets an
-     * actionable message, because the Debian package does not bundle libVLC and the player
-     * needs the system package.
+     * actionable message: the packaged application carries its own runtime, so a failure means
+     * the extraction or the platform is broken, not that the user forgot a package.
      */
     private fun unavailableMessage(): String {
         val linux = System.getProperty("os.name").orEmpty().lowercase().contains("linux")
         return if (linux) {
-            "libVLC is not available — install the VLC package " +
-                "(for example: sudo apt install vlc)"
+            "The bundled playback engine could not be loaded — reinstall NP Desktop, or set " +
+                "NEWPIPE_VLC_PATH to a libVLC installation"
         } else {
             "libVLC is not available"
         }
@@ -1125,7 +1128,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
             return FrameCapture.NoFrame
         }
         return try {
-            val folder = Paths.get(System.getProperty("user.home"), "Pictures", "NP Desktop")
+            val folder = Paths.get(DesktopPaths.picturesDir().absolutePath, "NP Desktop")
             Files.createDirectories(folder)
             val stamp = DateTimeFormatter
                 .ofPattern("yyyy-MM-dd_HH-mm-ss-SSS")

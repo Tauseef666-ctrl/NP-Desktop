@@ -41,9 +41,7 @@ object AppFileLogger {
                 return
             }
             file = try {
-                val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
-                    ?: System.getProperty("user.home") ?: return
-                val directory = File(File(appData, "NP-Desktop"), "logs")
+                val directory = File(DesktopPaths.stateDir(), "logs")
                 if (!directory.isDirectory && !directory.mkdirs()) {
                     return
                 }

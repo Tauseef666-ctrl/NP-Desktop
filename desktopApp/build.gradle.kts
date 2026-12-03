@@ -27,13 +27,15 @@ dependencies {
 
 // Bundled libVLC: the packaged application ships its own copy, so playback does not depend on a
 // separate VLC installation. The `vlcPrefix` Gradle property, the `VLC_HOME` environment variable
-// or the Gradle `vlc-setup` plugin cache are checked, in this order.
+// or the Gradle `vlc-setup` plugin cache are checked, in this order. Linux CI passes the directory
+// produced by `packaging/linux/build-vlc-runtime.sh` through `-PvlcPrefix`.
 val vlcSourceDir: String? = sequenceOf(
     findProperty("vlcPrefix")?.toString(),
     System.getenv("VLC_HOME"),
     File(System.getProperty("user.home"), ".gradle/vlcSetup/vlc").absolutePath
 ).firstOrNull { source ->
-    source != null && File(source, "libvlc.dll").isFile
+    source != null && listOf("libvlc.dll", "libvlc.so", "libvlc.dylib")
+        .any { library -> File(source, library).isFile }
 }
 
 val vlcBundleDir = layout.buildDirectory.dir("compose/vlc-resources")
@@ -61,7 +63,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "NP-Desktop"
-            packageVersion = "0.25.8"
+            packageVersion = "0.26.0"
             description = "NP Desktop - Libre lightweight streaming client"
             copyright = "\u00a9 2026 NewPipe e.V. Licensed under GPL-3.0-or-later"
             vendor = "NP Desktop"

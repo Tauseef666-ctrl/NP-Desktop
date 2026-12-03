@@ -6,6 +6,7 @@
 package net.newpipe.app.service
 
 import net.newpipe.app.model.ContentItem
+import net.newpipe.app.model.CommentsPage
 import net.newpipe.app.model.ServiceInfo
 import net.newpipe.app.model.StreamDetails
 import net.newpipe.app.model.ChannelDetails
@@ -52,6 +53,16 @@ class IosContentRepository : ContentRepository {
     override suspend fun channel(serviceId: Int, url: String): ChannelDetails = throw unsupported()
 
     override suspend fun playlist(serviceId: Int, url: String): PlaylistDetails = throw unsupported()
+
+    override suspend fun comments(serviceId: Int, url: String, page: Int): CommentsPage =
+        throw unsupported()
+
+    override suspend fun commentReplies(
+        serviceId: Int,
+        streamUrl: String,
+        commentId: String,
+        page: Int
+    ): CommentsPage = throw unsupported()
 
     override suspend fun suggest(query: String): List<String> = emptyList()
 

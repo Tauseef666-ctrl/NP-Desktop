@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build and release (e.g. v0.25.5)'
+        description: 'Tag to build and release (e.g. v0.26.0)'
         required: true
         type: string
 
@@ -16,11 +16,13 @@ permissions:
 
 env:
   JAVA_VERSION: '21'
+  PATCHELF_VERSION: '0.19.3'
 
 jobs:
   build-linux:
-    name: Build Linux Deb and Portable Packages
-    runs-on: ubuntu-latest
+    name: Build Linux Deb, Portable and Flatpak Packages
+    # Ubuntu 22.04 keeps the bundled libVLC compatible with Debian 12, Ubuntu 22.04 and newer.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,13 +37,35 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           cache: 'gradle'
 
+      - name: Install the libVLC runtime build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvlc5 libvlccore9 vlc-plugin-base \
+            patchelf file ffmpeg flatpak
+          # Ubuntu 22.04 ships patchelf 0.14, which corrupts the RELR relocations of modern
+          # libraries. Use the current upstream static build for the runtime.
+          curl -fsSL -o /tmp/patchelf.tar.gz \
+            "https://github.com/NixOS/patchelf/releases/download/${PATCHELF_VERSION}/patchelf-${PATCHELF_VERSION}-x86_64.tar.gz"
+          mkdir -p /tmp/patchelf
+          tar -xzf /tmp/patchelf.tar.gz -C /tmp/patchelf
+          echo "/tmp/patchelf/bin" >> "$GITHUB_PATH"
+          /tmp/patchelf/bin/patchelf --version
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
         shell: bash
 
-      - name: Build Deb package and portable app image
-        run: ./gradlew :desktopApp:packageReleaseDeb :desktopApp:createReleaseDistributable --no-daemon
+      - name: Build the portable libVLC runtime
         shell: bash
+        run: packaging/linux/build-vlc-runtime.sh build/vlc-runtime
+
+      - name: Build Deb package and portable app image
+        shell: bash
+        run: |
+          ./gradlew :desktopApp:packageReleaseDeb :desktopApp:createReleaseDistributable \
+            -PvlcPrefix="$PWD/build/vlc-runtime" --no-daemon
 
       - name: Locate artifacts
         id: locate
@@ -55,6 +79,11 @@ jobs:
           app=$(find desktopApp/build/compose/binaries/main-release/app -maxdepth 1 -mindepth 1 -type d | head -n 1)
           if [ -z "$app" ]; then
             echo "No app image found in build output" >&2
+            exit 1
+          fi
+          # The package must not depend on a system VLC anymore.
+          if dpkg-deb -f "$deb" Depends | tr ',' '\n' | grep -qE '^ *vlc( |$)'; then
+            echo "The Debian package still depends on the system VLC" >&2
             exit 1
           fi
           echo "Found deb: $deb ($(du -h "$deb" | cut -f1))"
@@ -72,22 +101,47 @@ jobs:
           tarball="np-desktop-${version}-linux-x64.tar.gz"
           tar -czf "$tarball" -C "${{ steps.locate.outputs.APP_DIR }}" .
           echo "Found tarball: $tarball ($(du -h "$tarball" | cut -f1))"
+          echo "VERSION=$version" >> "$GITHUB_OUTPUT"
           echo "TARBALL_PATH=$tarball" >> "$GITHUB_OUTPUT"
           echo "TARBALL_NAME=$tarball" >> "$GITHUB_OUTPUT"
 
-      - name: Add VLC runtime dependency
+      - name: Smoke test the bundled runtime
+        shell: bash
+        run: packaging/linux/smoke-test-vlc.sh "${{ steps.locate.outputs.APP_DIR }}"
+
+      - name: Smoke test in a clean Ubuntu container without VLC
         shell: bash
         run: |
-          deb="${{ steps.locate.outputs.DEB_PATH }}"
-          work=$(mktemp -d)
-          dpkg-deb -R "$deb" "$work"
-          if grep -q '^Depends:' "$work/DEBIAN/control"; then
-            sed -i 's/^Depends: /Depends: vlc, /' "$work/DEBIAN/control"
-          else
-            sed -i '/^Package:/a Depends: vlc' "$work/DEBIAN/control"
-          fi
-          dpkg-deb -b "$work" "$deb"
-          rm -rf "$work"
+          docker run --rm -v "$PWD:/work" -w /work ubuntu:24.04 bash -c '
+            set -e
+            apt-get update >/dev/null
+            apt-get install -y --no-install-recommends openjdk-21-jre-headless ffmpeg >/dev/null
+            packaging/linux/smoke-test-vlc.sh "${{ steps.locate.outputs.APP_DIR }}"
+          '
+
+      - name: Import the Flatpak signing key
+        if: env.FLATPAK_GPG_PRIVATE_KEY != ''
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          export FLATPAK_GPG_HOME="$PWD/.gnupg"
+          mkdir -p "$FLATPAK_GPG_HOME"
+          chmod 700 "$FLATPAK_GPG_HOME"
+          printf '%s\n' "$FLATPAK_GPG_PRIVATE_KEY" | \
+            gpg --homedir "$FLATPAK_GPG_HOME" --batch --import
+          echo "FLATPAK_GPG_HOME=$FLATPAK_GPG_HOME" >> "$GITHUB_ENV"
+
+      - name: Build the Flatpak bundle
+        shell: bash
+        env:
+          FLATPAK_GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
+          FLATPAK_GPG_HOME: ${{ github.workspace }}/.gnupg
+        run: |
+          packaging/flatpak/build-flatpak.sh \
+            "${{ steps.locate.outputs.APP_DIR }}" \
+            "${{ steps.portable.outputs.VERSION }}" \
+            build/flatpak
 
       - name: Generate SHA-256 checksums
         id: checksum
@@ -95,9 +149,14 @@ jobs:
         run: |
           deb="${{ steps.locate.outputs.DEB_PATH }}"
           tarball="${{ steps.portable.outputs.TARBALL_PATH }}"
+          version="${{ steps.portable.outputs.VERSION }}"
+          flatpak="build/flatpak/np-desktop-${version}-x86_64.flatpak"
           {
             echo "$(sha256sum "$deb" | cut -d' ' -f1)  $(basename "$deb")"
             echo "$(sha256sum "$tarball" | cut -d' ' -f1)  $(basename "$tarball")"
+            if [ -f "$flatpak" ]; then
+              echo "$(sha256sum "$flatpak" | cut -d' ' -f1)  $(basename "$flatpak")"
+            fi
           } > checksums-linux-sha256.txt
           cat checksums-linux-sha256.txt
 
@@ -108,6 +167,8 @@ jobs:
           path: |
             ${{ steps.locate.outputs.DEB_PATH }}
             ${{ steps.portable.outputs.TARBALL_PATH }}
+            build/flatpak/*.flatpak
+            build/flatpak/*.flatpakrepo
             checksums-linux-sha256.txt
           retention-days: 7
 
@@ -121,10 +182,14 @@ jobs:
             gh release create "$tag" --title "NP Desktop $tag" \
               --notes "Automated build for $tag" || true
           fi
-          gh release upload "$tag" \
-            "${{ steps.locate.outputs.DEB_PATH }}" \
-            "${{ steps.portable.outputs.TARBALL_PATH }}" \
-            checksums-linux-sha256.txt \
-            --clobber
+          assets=(
+            "${{ steps.locate.outputs.DEB_PATH }}"
+            "${{ steps.portable.outputs.TARBALL_PATH }}"
+            checksums-linux-sha256.txt
+          )
+          for file in build/flatpak/*.flatpak build/flatpak/*.flatpakrepo; do
+            [ -f "$file" ] && assets+=("$file")
+          done
+          gh release upload "$tag" "${assets[@]}" --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

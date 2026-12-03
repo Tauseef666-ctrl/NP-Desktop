@@ -104,7 +104,7 @@ A few of the problems this project solves that go beyond wrapping a media player
 
 ## Installation
 
-Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, the portable `linux-x64.tar.gz` for every other Linux distribution, or an Android APK. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app.
+Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, the portable `linux-x64.tar.gz` for every other Linux distribution, a `.flatpak` bundle for a sandboxed install, or an Android APK. The desktop packages bundle their own JRE and playback runtime, so VLC and Java are **not** separate prerequisites. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app (Flatpak installs update through `flatpak update`).
 
 Step-by-step instructions, including how to handle the Windows SmartScreen warning for unsigned installers, are in [INSTALL.md](INSTALL.md).
 
@@ -115,6 +115,7 @@ Step-by-step instructions, including how to handle the Windows SmartScreen warni
 - JDK 21
 - Git
 - Android SDK (for Android builds only)
+- Linux packaging: `libvlc5`, `libvlccore9`, `vlc-plugin-base`, `patchelf` 0.19.3 or newer, `ffmpeg` (for the playback smoke test)
 
 ### Clone
 
@@ -140,7 +141,15 @@ gradlew.bat --no-configuration-cache :desktopApp:createDistributable
 Debian/Ubuntu package:
 
 ```bash
-./gradlew --no-configuration-cache :desktopApp:packageDeb
+packaging/linux/build-vlc-runtime.sh build/vlc-runtime
+./gradlew --no-configuration-cache :desktopApp:packageDeb -PvlcPrefix="$PWD/build/vlc-runtime"
+```
+
+Flatpak bundle:
+
+```bash
+./gradlew --no-configuration-cache :desktopApp:createReleaseDistributable -PvlcPrefix="$PWD/build/vlc-runtime"
+packaging/flatpak/build-flatpak.sh desktopApp/build/compose/binaries/main-release/app/NP-Desktop 0.26.0
 ```
 
 Portable app image (any distribution):

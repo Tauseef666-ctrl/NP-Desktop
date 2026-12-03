@@ -21,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import net.newpipe.app.model.ChannelDetails
+import net.newpipe.app.model.CommentItem
+import net.newpipe.app.model.CommentsPage
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
 import net.newpipe.app.model.MediaStream
@@ -37,6 +39,8 @@ import org.schabi.newpipe.extractor.StreamingService
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.ChannelTabInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.search.filter.FilterItem
@@ -50,6 +54,7 @@ import org.schabi.newpipe.extractor.services.youtube.sabr.media.SabrMediaSegment
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -98,6 +103,16 @@ class ExtractorContentRepository(
     private val playlistCache = ResultsCache<CacheKey, PlaylistDetails>(ttlMillis = 10 * 60_000L)
     private val kioskCache = ResultsCache<CacheKey, List<ContentItem>>(ttlMillis = 10 * 60_000L)
     private val searchCache = ResultsCache<CacheKey, List<ContentItem>>(ttlMillis = 5 * 60_000L)
+
+    /**
+     * Comment pages are loaded sequentially: the extraction engine only hands out the next page
+     * token, so the implicit cursor of each stream and each reply thread is kept here. The
+     * resulting [CommentItem]s are cached by the view model; these cursors only make a repeated
+     * request idempotent and allow replies to be loaded from the original comment item.
+     */
+    private val commentsCursors = ConcurrentHashMap<CacheKey, CommentsCursor>()
+    private val replyCursors = ConcurrentHashMap<String, ReplyCursor>()
+    private val loadedComments = ConcurrentHashMap<String, CommentsInfoItem>()
 
     override suspend fun search(request: SearchRequest): List<ContentItem> = withContext(Dispatchers.IO) {
         guard {
@@ -786,6 +801,50 @@ class ExtractorContentRepository(
             }
         }
 
+    override suspend fun comments(
+        serviceId: Int,
+        url: String,
+        page: Int
+    ): CommentsPage = withContext(Dispatchers.IO) {
+        guard {
+            require(page >= 0) { "The comment page must not be negative" }
+            val key = CacheKey(serviceId, url)
+            val cursor = commentsCursors[key] ?: run {
+                val info = CommentsInfo.getInfo(serviceForId(serviceId), url)
+                val created = CommentsCursor(info)
+                commentsCursors.putIfAbsent(key, created) ?: created
+            }
+            cursor.page(page, serviceForId(serviceId)) { items ->
+                items.toCommentItems(loadedComments)
+            }
+        }
+    }
+
+    override suspend fun commentReplies(
+        serviceId: Int,
+        streamUrl: String,
+        commentId: String,
+        page: Int
+    ): CommentsPage = withContext(Dispatchers.IO) {
+        guard {
+            require(page >= 0) { "The reply page must not be negative" }
+            val key = "$serviceId:$commentId"
+            val cursor = replyCursors[key] ?: run {
+                val comment = loadedComments[key]
+                    ?: throw ContentException.Unsupported(
+                        "The replies are no longer available. Reload the comments."
+                    )
+                val firstPage = comment.replies
+                    ?: return@guard CommentsPage()
+                val created = ReplyCursor(firstPage)
+                replyCursors.putIfAbsent(key, created) ?: created
+            }
+            cursor.page(page, serviceForId(serviceId), streamUrl) { items ->
+                items.toCommentItems(loadedComments)
+            }
+        }
+    }
+
     override suspend fun suggest(query: String): List<String> = withContext(Dispatchers.IO) {
         val term = query.trim()
         if (term.isBlank()) return@withContext emptyList()
@@ -959,6 +1018,84 @@ class ExtractorContentRepository(
 
 private data class SearchCursor(val index: Int, val page: Page)
 
+/**
+ * The implicit page cursor of the comments below one stream.
+ *
+ * [CommentsInfo] already holds the first page and the token of the second one. Further pages are
+ * requested one after another, exactly as the extraction engine requires, and every fetched page
+ * is kept so retries and recompositions do not consume additional page tokens.
+ */
+private class CommentsCursor(private val info: CommentsInfo) {
+
+    private val lock = Any()
+    private val pages = mutableMapOf(0 to info.relatedItems)
+    private var loadedPage = 0
+    private var nextPage: Page? = info.nextPage
+
+    fun page(
+        index: Int,
+        service: StreamingService,
+        mapper: (List<CommentsInfoItem>) -> List<CommentItem>
+    ): CommentsPage = synchronized(lock) {
+        while (loadedPage < index) {
+            val token = nextPage ?: break
+            val result = CommentsInfo.getMoreItems(service, info, token)
+            nextPage = result.nextPage
+            loadedPage++
+            pages[loadedPage] = result.items
+        }
+
+        val items = pages[index].orEmpty()
+        CommentsPage(
+            comments = mapper(items),
+            hasMore = nextPage != null,
+            commentsDisabled = info.isCommentsDisabled
+        )
+    }
+}
+
+/**
+ * The implicit page cursor of the replies to one top-level comment.
+ */
+private class ReplyCursor(private var nextPage: Page?) {
+
+    private val lock = Any()
+    private val pages = mutableMapOf<Int, List<CommentsInfoItem>>()
+    private var loadedPage = -1
+
+    fun page(
+        index: Int,
+        service: StreamingService,
+        streamUrl: String,
+        mapper: (List<CommentsInfoItem>) -> List<CommentItem>
+    ): CommentsPage = synchronized(lock) {
+        while (loadedPage < index) {
+            val token = nextPage ?: break
+            val result = CommentsInfo.getMoreItems(service, streamUrl, token)
+            nextPage = result.nextPage
+            loadedPage++
+            pages[loadedPage] = result.items
+        }
+
+        CommentsPage(
+            comments = mapper(pages[index].orEmpty()),
+            hasMore = nextPage != null
+        )
+    }
+}
+
+/**
+ * Maps a page of extractor comments and remembers the original items so their reply cursors can
+ * be resolved later without another network request.
+ */
+private fun List<CommentsInfoItem>.toCommentItems(
+    registry: MutableMap<String, CommentsInfoItem>
+): List<CommentItem> = mapNotNull { item ->
+    item.toCommentItem()?.also { comment ->
+        registry["${item.serviceId}:${comment.id}"] = item
+    }
+}
+
 /** The cache key of one repository result: the service and a content-specific identifier. */
 private data class CacheKey(val serviceId: Int, val id: String)
 
@@ -1111,6 +1248,91 @@ private fun kioskDisplayName(id: String): String = id
 private fun List<Image>?.bestImageUrl(): String? = this
     ?.maxByOrNull { it.width.toLong() * it.height.toLong() }
     ?.url
+
+private val HTML_BREAK = Regex("(?i)<br\\s*/?>")
+private val HTML_PARAGRAPH = Regex("(?i)</?p\\s*>")
+private val HTML_DIV = Regex("(?i)</?div\\s*>")
+private val HTML_LIST_ITEM = Regex("(?i)<li[^>]*>")
+private val HTML_TAG = Regex("<[^>]*>")
+private val HTML_ENTITY = Regex("&(#x?[0-9a-fA-F]+|[a-zA-Z]+);")
+
+/**
+ * Turns the HTML fragment the extraction engine returns for comments into the plain text the
+ * desktop UI displays. Line breaks and list items are preserved, other tags are dropped and
+ * numeric and named entities are decoded.
+ */
+internal fun String.htmlToPlainText(): String = replace(HTML_BREAK, "\n")
+    .replace(HTML_PARAGRAPH, "\n\n")
+    .replace(HTML_DIV, "\n")
+    .replace(HTML_LIST_ITEM, "\u2022 ")
+    .replace(HTML_TAG, "")
+    .decodeHtmlEntities()
+    .replace("\r\n", "\n")
+    .replace('\u00a0', ' ')
+    .trim()
+
+private fun String.decodeHtmlEntities(): String = HTML_ENTITY.replace(this) { match ->
+    val entity = match.groupValues[1]
+    val decoded = when {
+        entity.startsWith("#x", ignoreCase = true) ->
+            entity.drop(2).toIntOrNull(16)?.toCodePointText()
+
+        entity.startsWith("#") ->
+            entity.drop(1).toIntOrNull()?.toCodePointText()
+
+        else -> when (entity.lowercase()) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "nbsp" -> " "
+            else -> null
+        }
+    }
+    decoded ?: match.value
+}
+
+private fun Int.toCodePointText(): String? =
+    if (Character.isValidCodePoint(this)) String(Character.toChars(this)) else null
+
+/**
+ * Converts an extraction engine comment into a platform independent [CommentItem].
+ *
+ * Comments are read-only. Comments without an identifier or text are dropped because they cannot
+ * be displayed or have their replies loaded.
+ */
+internal fun CommentsInfoItem.toCommentItem(): CommentItem? {
+    val description = commentText
+    val text = when (description?.type) {
+        Description.HTML -> description.content.htmlToPlainText()
+        else -> description?.content.orEmpty()
+    }.trim()
+    val id = commentId?.takeIf { it.isNotBlank() }
+    if (id == null && text.isBlank()) return null
+
+    val knownReplyCount = replyCount.takeIf { it >= 0 }
+    val commentUrl = url.orEmpty()
+    val author = uploaderName.orEmpty().ifBlank { "Unknown" }
+
+    return CommentItem(
+        id = id ?: "$commentUrl#$author#${text.hashCode()}",
+        author = author,
+        authorUrl = uploaderUrl?.takeIf { it.isNotBlank() },
+        authorAvatarUrl = pictures.toList().bestImageUrl()
+            ?: uploaderAvatarUrl?.takeIf { it.isNotBlank() },
+        text = text,
+        uploadDate = textualUploadDate?.takeIf { it.isNotBlank() },
+        likeCount = likeCount.takeIf { it >= 0 },
+        textualLikeCount = textualLikeCount?.takeIf { it.isNotBlank() },
+        replyCount = knownReplyCount,
+        isPinned = isPinned,
+        isHeartedByUploader = isHeartedByUploader,
+        isUploaderVerified = isUploaderVerified,
+        streamPositionSeconds = streamPosition.takeIf { it >= 0 },
+        hasReplies = replies != null || (knownReplyCount ?: 0) > 0
+    )
+}
 
 /**
  * Converts an extraction engine item into a platform independent [ContentItem].

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.russhwolf.settings.Settings
 import net.newpipe.app.model.ChannelDetails
+import net.newpipe.app.model.CommentItem
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
 import net.newpipe.app.model.MediaStream
@@ -60,6 +61,33 @@ class StreamViewModel(
     private val _hasMoreRelated = MutableStateFlow(true)
     val hasMoreRelated = _hasMoreRelated.asStateFlow()
 
+    private val _comments = MutableStateFlow<List<CommentItem>>(emptyList())
+    val comments = _comments.asStateFlow()
+
+    private val _commentsLoading = MutableStateFlow(false)
+    val commentsLoading = _commentsLoading.asStateFlow()
+
+    private val _commentsLoaded = MutableStateFlow(false)
+    val commentsLoaded = _commentsLoaded.asStateFlow()
+
+    private val _commentsError = MutableStateFlow<String?>(null)
+    val commentsError = _commentsError.asStateFlow()
+
+    private val _commentsDisabled = MutableStateFlow(false)
+    val commentsDisabled = _commentsDisabled.asStateFlow()
+
+    private val _hasMoreComments = MutableStateFlow(false)
+    val hasMoreComments = _hasMoreComments.asStateFlow()
+
+    private val _loadingMoreComments = MutableStateFlow(false)
+    val loadingMoreComments = _loadingMoreComments.asStateFlow()
+
+    private val _commentReplies = MutableStateFlow<Map<String, CommentRepliesState>>(emptyMap())
+    val commentReplies = _commentReplies.asStateFlow()
+
+    private var commentsPage = 0
+    private var commentsGeneration = 0
+
     private var loadedUrl: String? = null
     private var loadedServiceId = -1
 
@@ -74,6 +102,7 @@ class StreamViewModel(
         loadedUrl = url
         loadedServiceId = serviceId
         autoRetries = 0
+        resetComments()
         startLoad(serviceId, url)
     }
 
@@ -108,6 +137,7 @@ class StreamViewModel(
                 _relatedItems.value = details.relatedItems.distinctBy { it.url }
                 _hasMoreRelated.value = details.uploaderUrl != null
                 _loadingMoreRelated.value = false
+                startCommentsLoad(serviceId, url)
 
                 // The uploader chip only needs the channel avatar and subscriber count. It is
                 // loaded outside the critical playback path, so that the video starts as soon
@@ -248,6 +278,208 @@ class StreamViewModel(
         }
     }
 
+    /**
+     * Loads the next page of comments. The extraction engine only exposes a forward cursor, so
+     * pages are requested strictly in order.
+     */
+    fun loadMoreComments() {
+        if (_commentsLoading.value || _loadingMoreComments.value) return
+        if (!_hasMoreComments.value) return
+        val details = _details.value ?: return
+        if (details.url != loadedUrl) return
+
+        val generation = commentsGeneration
+        _commentsError.value = null
+        _loadingMoreComments.value = true
+
+        viewModelScope.launch {
+            try {
+                val page = repository.comments(details.serviceId, details.url, commentsPage + 1)
+                if (generation != commentsGeneration || loadedUrl != details.url) return@launch
+                _comments.value = (_comments.value + page.comments).distinctBy { it.id }
+                commentsPage++
+                _hasMoreComments.value = page.hasMore && page.comments.isNotEmpty()
+                _commentsDisabled.value = page.commentsDisabled
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (generation == commentsGeneration && loadedUrl == details.url) {
+                    _commentsError.value = commentErrorMessage(exception)
+                }
+            } finally {
+                if (generation == commentsGeneration) {
+                    _loadingMoreComments.value = false
+                }
+            }
+        }
+    }
+
+    /**
+     * Retries a failed initial load, or the last page that could not be loaded.
+     */
+    fun retryComments() {
+        if (_commentsLoading.value || _loadingMoreComments.value) return
+        val url = loadedUrl ?: return
+        _commentsError.value = null
+        if (_comments.value.isEmpty()) {
+            startCommentsLoad(loadedServiceId, url)
+        } else {
+            loadMoreComments()
+        }
+    }
+
+    /**
+     * Expands or collapses the replies of a comment, loading them on first use.
+     */
+    fun toggleCommentReplies(comment: CommentItem) {
+        if (!comment.hasReplies) return
+
+        val current = _commentReplies.value[comment.id]
+        if (current?.expanded == true) {
+            // A previous attempt failed before it produced any reply: pressing the button again
+            // retries the first page instead of only collapsing the empty thread.
+            if (current.items.isEmpty() && current.error != null) {
+                loadCommentReplies(comment.id, page = 0)
+            } else {
+                updateCommentReplies(comment.id) { it.copy(expanded = false) }
+            }
+            return
+        }
+        if (current != null && current.items.isNotEmpty()) {
+            updateCommentReplies(comment.id) { it.copy(expanded = true, error = null) }
+            return
+        }
+        if (current?.loading == true) return
+        loadCommentReplies(comment.id, page = 0)
+    }
+
+    /**
+     * Loads the next page of replies for an expanded comment.
+     */
+    fun loadMoreCommentReplies(commentId: String) {
+        val current = _commentReplies.value[commentId] ?: return
+        if (current.loading || !current.hasMore) return
+        loadCommentReplies(commentId, current.page + 1)
+    }
+
+    private fun loadCommentReplies(commentId: String, page: Int) {
+        val details = _details.value ?: return
+        if (details.url != loadedUrl) return
+        val generation = commentsGeneration
+
+        updateCommentReplies(commentId) {
+            it.copy(expanded = true, loading = true, error = null)
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = repository.commentReplies(
+                    serviceId = details.serviceId,
+                    streamUrl = details.url,
+                    commentId = commentId,
+                    page = page
+                )
+                if (generation != commentsGeneration || loadedUrl != details.url) return@launch
+                updateCommentReplies(commentId) { state ->
+                    val items = if (page == 0) {
+                        result.comments
+                    } else {
+                        state.items + result.comments
+                    }
+                    state.copy(
+                        expanded = true,
+                        loading = false,
+                        error = null,
+                        items = items.distinctBy { it.id },
+                        hasMore = result.hasMore && result.comments.isNotEmpty(),
+                        page = page
+                    )
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (generation == commentsGeneration && loadedUrl == details.url) {
+                    updateCommentReplies(commentId) {
+                        it.copy(loading = false, error = commentErrorMessage(exception))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateCommentReplies(
+        commentId: String,
+        transform: (CommentRepliesState) -> CommentRepliesState
+    ) {
+        val updated = _commentReplies.value.toMutableMap()
+        updated[commentId] = transform(updated[commentId] ?: CommentRepliesState())
+        _commentReplies.value = updated
+    }
+
+    /**
+     * Resets every comment state for a new stream. The generation counter makes sure a late
+     * response of the previous stream cannot overwrite the new one.
+     */
+    private fun resetComments() {
+        commentsGeneration++
+        commentsPage = 0
+        _comments.value = emptyList()
+        _commentsLoading.value = false
+        _commentsLoaded.value = false
+        _commentsError.value = null
+        _commentsDisabled.value = false
+        _hasMoreComments.value = false
+        _loadingMoreComments.value = false
+        _commentReplies.value = emptyMap()
+    }
+
+    private fun startCommentsLoad(serviceId: Int, url: String) {
+        resetComments()
+        val generation = commentsGeneration
+        _commentsLoading.value = true
+        _commentsLoaded.value = false
+
+        viewModelScope.launch {
+            try {
+                val page = repository.comments(serviceId, url, page = 0)
+                if (generation != commentsGeneration || loadedUrl != url ||
+                    loadedServiceId != serviceId
+                ) {
+                    return@launch
+                }
+                _comments.value = page.comments
+                _commentsDisabled.value = page.commentsDisabled
+                _hasMoreComments.value = page.hasMore && page.comments.isNotEmpty()
+                _commentsLoaded.value = true
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (generation == commentsGeneration && loadedUrl == url) {
+                    _commentsError.value = commentErrorMessage(exception)
+                    _commentsLoaded.value = true
+                }
+            } finally {
+                if (generation == commentsGeneration) {
+                    _commentsLoading.value = false
+                }
+            }
+        }
+    }
+
+    private fun commentErrorMessage(exception: Exception): String = when (exception) {
+        is ContentException.Network ->
+            "Could not load comments. Check your internet connection and try again."
+
+        is ContentException.RateLimited ->
+            "Comments are temporarily rate limited. Try again in a moment."
+
+        is ContentException.CaptchaRequired ->
+            "The service requires a captcha before showing comments."
+
+        else -> exception.message?.takeIf { it.isNotBlank() }
+            ?: "Could not load comments. Try again."
+    }
+
     companion object {
         /**
          * The video stream with the highest resolution, falling back to the highest bitrate.
@@ -357,3 +589,15 @@ class StreamViewModel(
         }
     }
 }
+
+/**
+ * The ui state of the replies below one comment.
+ */
+data class CommentRepliesState(
+    val expanded: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val items: List<CommentItem> = emptyList(),
+    val hasMore: Boolean = false,
+    val page: Int = 0
+)

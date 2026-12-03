@@ -1,0 +1,21 @@
+# Gitleaks configuration for the NP Desktop repository.
+#
+# Test fixtures intentionally contain fake credentials and URLs that look like secrets; they
+# must not turn the secret scan into a permanent failure. Real source files are still scanned
+# with the default rule set.
+title = "NP Desktop"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Intentional test fixtures and binary build inputs"
+paths = [
+  '''shared/src/commonTest/.*''',
+  '''shared/src/jvmTest/.*''',
+  '''shared/src/androidDeviceTest/.*''',
+  '''app/src/test/.*''',
+  '''app/src/androidTest/.*''',
+  '''gradle/wrapper/gradle-wrapper.jar''',
+  '''.*\.png''',
+]

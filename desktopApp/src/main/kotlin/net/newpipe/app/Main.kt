@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import net.newpipe.app.composable.VideoPlayer
 import net.newpipe.app.navigation.Destination
+import net.newpipe.app.platform.DesktopPaths
 import net.newpipe.app.platform.PopupWindowBounds
 import net.newpipe.app.platform.UpdateStatus
 import net.newpipe.app.platform.applyDarkTitlebarToWindow
@@ -76,8 +77,8 @@ fun main() {
 
     // A generous image cache: thumbnails are served from memory on revisit and from disk after
     // a restart, so scrolling through the feed or reopening the app no longer refetches every
-    // picture.
-    val cacheRoot = File(System.getenv("APPDATA") ?: System.getProperty("user.home"), "NP-Desktop")
+    // picture. The XDG cache directory is writable inside a Flatpak sandbox.
+    val cacheRoot = DesktopPaths.cacheDir()
     val memory = MemoryCache.Builder()
         .maxSizeBytes(Runtime.getRuntime().maxMemory() / 4)
         .build()

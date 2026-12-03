@@ -90,6 +90,14 @@ fun StreamScreen(
     val relatedItems by viewModel.relatedItems.collectAsState()
     val loadingMoreRelated by viewModel.loadingMoreRelated.collectAsState()
     val hasMoreRelated by viewModel.hasMoreRelated.collectAsState()
+    val comments by viewModel.comments.collectAsState()
+    val commentsLoading by viewModel.commentsLoading.collectAsState()
+    val commentsLoaded by viewModel.commentsLoaded.collectAsState()
+    val commentsError by viewModel.commentsError.collectAsState()
+    val commentsDisabled by viewModel.commentsDisabled.collectAsState()
+    val hasMoreComments by viewModel.hasMoreComments.collectAsState()
+    val loadingMoreComments by viewModel.loadingMoreComments.collectAsState()
+    val commentReplies by viewModel.commentReplies.collectAsState()
     val playbackState by playbackController.state.collectAsState()
     // Derived so the four-times-a-second position tick never recomposes this screen: only the
     // small seek row inside the player handles the moving position.
@@ -403,6 +411,14 @@ fun StreamScreen(
                         relatedItems = relatedItems,
                         loadingMoreRelated = loadingMoreRelated,
                         hasMoreRelated = hasMoreRelated,
+                        comments = comments,
+                        commentsLoading = commentsLoading,
+                        commentsLoaded = commentsLoaded,
+                        commentsError = commentsError,
+                        commentsDisabled = commentsDisabled,
+                        hasMoreComments = hasMoreComments,
+                        loadingMoreComments = loadingMoreComments,
+                        commentReplies = commentReplies,
                         onToggleImmersive = { playerUiState.toggleFullscreen() },
                         onClosePlayer = playbackController::clear,
                         onNext = if (hasNext) skipToNext else null,
@@ -412,6 +428,15 @@ fun StreamScreen(
                             null
                         },
                         onLoadMoreRelated = viewModel::loadMoreRelated,
+                        onLoadMoreComments = viewModel::loadMoreComments,
+                        onRetryComments = viewModel::retryComments,
+                        onToggleCommentReplies = viewModel::toggleCommentReplies,
+                        onLoadMoreCommentReplies = viewModel::loadMoreCommentReplies,
+                        onOpenCommentAuthor = { authorUrl ->
+                            navigator.navigateTo(
+                                Destination.Channel(streamDetails.serviceId, authorUrl)
+                            )
+                        },
                         onSelectVideo = selectVideo,
                         onSelectAudio = selectAudio,
                         onPlay = {

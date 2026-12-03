@@ -56,6 +56,19 @@ class AndroidContentRepository : ContentRepository {
     override suspend fun playlist(serviceId: Int, url: String): net.newpipe.app.model.PlaylistDetails =
         throw unsupported()
 
+    override suspend fun comments(
+        serviceId: Int,
+        url: String,
+        page: Int
+    ): net.newpipe.app.model.CommentsPage = throw unsupported()
+
+    override suspend fun commentReplies(
+        serviceId: Int,
+        streamUrl: String,
+        commentId: String,
+        page: Int
+    ): net.newpipe.app.model.CommentsPage = throw unsupported()
+
     override suspend fun suggest(query: String): List<String> = emptyList()
 
     override suspend fun resolveUrl(url: String): net.newpipe.app.model.ResolvedContent =

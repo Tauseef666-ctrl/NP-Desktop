@@ -46,3 +46,56 @@ jobs:
 
       - name: Run JVM tests
         run: ./gradlew :shared:jvmTest --stacktrace
+
+  linux-bundle:
+    # Builds the portable libVLC runtime and proves that the packaged app extracts and plays
+    # it on a machine that has no VLC installed. The runtime is built on Ubuntu 22.04, the
+    # oldest supported glibc, and the clean-container test runs on Ubuntu 24.04.
+    runs-on: ubuntu-22.04
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: set up JDK
+        uses: actions/setup-java@v5
+        with:
+          java-version: 21
+          distribution: "temurin"
+          cache: 'gradle'
+
+      - name: Install libVLC build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvlc5 libvlccore9 vlc-plugin-base patchelf file ffmpeg
+          curl -fsSL -o /tmp/patchelf.tar.gz \
+            "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-x86_64.tar.gz"
+          mkdir -p /tmp/patchelf
+          tar -xzf /tmp/patchelf.tar.gz -C /tmp/patchelf
+          echo "/tmp/patchelf/bin" >> "$GITHUB_PATH"
+
+      - name: Build the portable libVLC runtime
+        run: packaging/linux/build-vlc-runtime.sh build/vlc-runtime
+
+      - name: Build the app image with the bundled runtime
+        run: |
+          ./gradlew :desktopApp:createReleaseDistributable \
+            -PvlcPrefix="$PWD/build/vlc-runtime" --no-daemon
+
+      - name: Smoke test the bundled runtime
+        run: |
+          app=$(find desktopApp/build/compose/binaries/main-release/app -maxdepth 1 -mindepth 1 -type d | head -n 1)
+          packaging/linux/smoke-test-vlc.sh "$app"
+
+      - name: Smoke test in a clean Ubuntu container without VLC
+        run: |
+          app=$(find desktopApp/build/compose/binaries/main-release/app -maxdepth 1 -mindepth 1 -type d | head -n 1)
+          docker run --rm -v "$PWD:/work" -w /work ubuntu:24.04 bash -c "
+            set -e
+            apt-get update >/dev/null
+            apt-get install -y --no-install-recommends openjdk-21-jre-headless ffmpeg >/dev/null
+            packaging/linux/smoke-test-vlc.sh '$app'
+          "

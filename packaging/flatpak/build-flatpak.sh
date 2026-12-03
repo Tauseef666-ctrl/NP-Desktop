@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 NewPipe e.V. <https://newpipe-ev.de>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Packages a jpackage app image as a Flatpak bundle.
+#
+# Usage:
+#   packaging/flatpak/build-flatpak.sh <app-image> <version> [output-directory]
+#
+# The app image already contains the JRE and the portable libVLC runtime, so the Flatpak does
+# not need a build sandbox: the bundle is exported directly from the prepared app directory.
+# The Flatpak runtime only provides the base system (glibc, graphics, audio, Wayland/X11).
+#
+# Environment:
+#   FLATPAK_GPG_KEY_ID  sign the exported commit with this key (optional)
+#   FLATPAK_GPG_HOME    GnuPG home that contains the key (default: ~/.gnupg)
+
+set -euo pipefail
+
+APP_IMAGE=${1:?usage: build-flatpak.sh <app-image> <version> [output-directory]}
+VERSION=${2:?usage: build-flatpak.sh <app-image> <version> [output-directory]}
+OUT=${3:-build/flatpak}
+
+APP_ID=io.github.tauseef666_ctrl.NP_Desktop
+BRANCH=stable
+ARCH=x86_64
+RUNTIME=org.freedesktop.Platform/x86_64/24.08
+SDK=org.freedesktop.Sdk/x86_64/24.08
+REPO="$OUT/repo"
+STAGE="$OUT/app"
+
+fail() {
+    echo "build-flatpak: $*" >&2
+    exit 1
+}
+
+command -v flatpak >/dev/null 2>&1 || fail "flatpak is not installed"
+[ -d "$APP_IMAGE" ] || fail "app image not found: $APP_IMAGE"
+[ -x "$APP_IMAGE/bin/NP-Desktop" ] || fail "app image has no bin/NP-Desktop"
+
+rm -rf "$OUT"
+mkdir -p "$STAGE/files" "$STAGE/bin" \
+    "$STAGE/export/share/applications" \
+    "$STAGE/export/share/icons/hicolor/256x256/apps"
+
+cp -a "$APP_IMAGE/." "$STAGE/files/"
+
+cat > "$STAGE/bin/np-desktop" <<'EOF'
+#!/bin/sh
+exec /app/files/bin/NP-Desktop "$@"
+EOF
+chmod +x "$STAGE/bin/np-desktop"
+
+cp desktopApp/src/main/resources/app-icon.png \
+    "$STAGE/export/share/icons/hicolor/256x256/apps/$APP_ID.png"
+
+cat > "$STAGE/export/share/applications/$APP_ID.desktop" <<EOF
+[Desktop Entry]
+Name=NP Desktop
+Comment=Libre lightweight streaming client
+Exec=np-desktop %U
+Icon=$APP_ID
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Network;
+Keywords=YouTube;PeerTube;SoundCloud;video;streaming;
+StartupWMClass=NP-Desktop
+EOF
+
+# The runtime supplies glibc, the graphics stack and the audio servers. The app only gets
+# network access, the display/audio sockets, the GPU device and the two user folders it
+# actually writes to; the home directory stays private.
+cat > "$STAGE/metadata" <<EOF
+[Application]
+name=$APP_ID
+runtime=$RUNTIME
+sdk=$SDK
+command=np-desktop
+
+[Context]
+shared=network;ipc;
+sockets=x11;wayland;fallback-x11;pulseaudio;
+devices=dri;
+filesystems=xdg-download;xdg-pictures;
+EOF
+
+SIGN_ARGS=()
+if [ -n "${FLATPAK_GPG_KEY_ID:-}" ]; then
+    SIGN_ARGS+=(--gpg-sign="$FLATPAK_GPG_KEY_ID")
+    SIGN_ARGS+=(--gpg-homedir="${FLATPAK_GPG_HOME:-$HOME/.gnupg}")
+fi
+
+echo "build-flatpak: exporting $APP_ID $VERSION ($ARCH) into $REPO"
+flatpak build-export "${SIGN_ARGS[@]}" --arch="$ARCH" "$REPO" "$STAGE" "$BRANCH"
+
+BUNDLE="$OUT/np-desktop-$VERSION-$ARCH.flatpak"
+flatpak build-bundle "${SIGN_ARGS[@]}" --arch="$ARCH" \
+    "$REPO" "$BUNDLE" "$APP_ID" "$BRANCH"
+
+echo "build-flatpak: $(du -h "$BUNDLE" | cut -f1) bundle at $BUNDLE"
+
+if [ -n "${FLATPAK_GPG_KEY_ID:-}" ]; then
+    flatpak build-update-repo "${SIGN_ARGS[@]}" "$REPO"
+    gpg --homedir "${FLATPAK_GPG_HOME:-$HOME/.gnupg}" --armor \
+        --export "$FLATPAK_GPG_KEY_ID" > "$OUT/$APP_ID.gpg"
+    cat > "$OUT/$APP_ID.flatpakrepo" <<EOF
+[Flatpak Repo]
+Title=NP Desktop
+Url=https://tauseef666-ctrl.github.io/NP-Desktop/flatpak/repo/
+Homepage=https://github.com/Tauseef666-ctrl/NP-Desktop
+Comment=Libre lightweight streaming client
+GPGKey=$(base64 -w0 "$OUT/$APP_ID.gpg")
+EOF
+    echo "build-flatpak: signed repository and .flatpakrepo written"
+else
+    echo "build-flatpak: FLATPAK_GPG_KEY_ID is not set; the bundle is unsigned"
+fi

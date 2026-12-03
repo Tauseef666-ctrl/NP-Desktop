@@ -6,6 +6,8 @@
 package net.newpipe.app.service
 
 import net.newpipe.app.model.ChannelDetails
+import net.newpipe.app.model.CommentItem
+import net.newpipe.app.model.CommentsPage
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.PlaylistDetails
 import net.newpipe.app.model.ResolvedContent
@@ -89,6 +91,27 @@ interface ContentRepository {
      * Loads the metadata and the entries of a playlist.
      */
     suspend fun playlist(serviceId: Int, url: String): PlaylistDetails
+
+    /**
+     * Loads one page of the comments below a stream.
+     *
+     * @param page zero based page index
+     */
+    suspend fun comments(serviceId: Int, url: String, page: Int = 0): CommentsPage
+
+    /**
+     * Loads one page of the replies to a top-level comment.
+     *
+     * @param streamUrl the url of the stream the comment belongs to
+     * @param commentId the [CommentItem.id] of the top-level comment
+     * @param page zero based page index
+     */
+    suspend fun commentReplies(
+        serviceId: Int,
+        streamUrl: String,
+        commentId: String,
+        page: Int = 0
+    ): CommentsPage
 
     /**
      * Suggests completions for a search query. Returns an empty list when unsupported.

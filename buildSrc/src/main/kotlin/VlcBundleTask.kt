@@ -51,7 +51,11 @@ abstract class VlcBundleTask : DefaultTask() {
     fun bundle() {
         val destination = outputDir.get().asFile.apply { mkdirs() }
         val source = vlcRoot.orNull?.asFile
-        val usable = source != null && source.resolve("libvlc.dll").isFile
+        val nativeLibrary = source?.let { directory ->
+            listOf("libvlc.dll", "libvlc.so", "libvlc.dylib")
+                .firstOrNull { name -> File(directory, name).isFile }
+        }
+        val usable = source != null && nativeLibrary != null
 
         if (!usable) {
             // Development runs and CI without a provisioned libVLC still succeed; the
@@ -73,6 +77,14 @@ abstract class VlcBundleTask : DefaultTask() {
             }
         }
 
+        // The locator compares this marker with the marker of the extracted copy, so a new
+        // application build re-extracts a changed runtime and an unchanged one is reused.
+        val marker = File(destination, "bundle-version.txt")
+        if (!marker.isFile) {
+            val library = File(destination, nativeLibrary!!)
+            marker.writeText("${library.length()}-${library.lastModified()}")
+        }
+
         zipDirectory(destination, runtimeZip.get().asFile)
 
         val bundled = destination.walkTopDown().filter { it.isFile }.count()
@@ -90,7 +102,15 @@ abstract class VlcBundleTask : DefaultTask() {
         if (parent != null) parent.mkdirs()
 
         ZipOutputStream(target.outputStream().buffered()).use { zip ->
-            source.walkTopDown().filter { it.isFile }.forEach { file ->
+            // The version marker must be the first entry: the locator reads it without
+            // unpacking the whole archive.
+            val files = source.walkTopDown()
+                .filter { it.isFile }
+                .sortedBy { file ->
+                    val relative = source.toPath().relativize(file.toPath()).toString()
+                    if (relative == "bundle-version.txt") "" else relative
+                }
+            files.forEach { file ->
                 val relative = source.toPath().relativize(file.toPath()).toString().replace('\\', '/')
                 val entry = ZipEntry(relative)
                 entry.time = file.lastModified()

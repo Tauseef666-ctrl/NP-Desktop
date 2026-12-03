@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import net.newpipe.app.platform.DesktopPaths
 import net.newpipe.app.platform.UpdateInfo
 import net.newpipe.app.platform.UpdateProgress
 import net.newpipe.app.platform.UpdateStatus
@@ -133,6 +134,13 @@ object UpdateService {
      * result is stored in [status] and also returned, so callers can react on the outcome.
      */
     suspend fun checkForUpdate(): UpdateStatus {
+        if (DesktopPaths.isFlatpak) {
+            val managed = UpdateStatus.Managed(
+                "Updates are managed by Flatpak. Run `flatpak update` to install a newer version."
+            )
+            updateStatus(managed)
+            return managed
+        }
         if (!isVersionKnown) {
             Logger.w(messageString = "The updater cannot check without a known app version")
             return UpdateStatus.Error("The current version is unknown")
@@ -160,6 +168,14 @@ object UpdateService {
      * installation. Runs asynchronously; the status flow follows every step.
      */
     fun downloadInstall(info: UpdateInfo) {
+        if (DesktopPaths.isFlatpak) {
+            updateStatus(
+                UpdateStatus.Managed(
+                    "Updates are managed by Flatpak. Run `flatpak update` to install a newer version."
+                )
+            )
+            return
+        }
         if (!installing.compareAndSet(false, true)) {
             Logger.w(messageString = "An update is already being installed")
             return

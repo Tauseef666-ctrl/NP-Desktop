@@ -5,14 +5,15 @@ This guide covers installing NP Desktop on Windows and Linux, verifying your dow
 ## Download
 
 1. Go to the [Releases page](https://github.com/Tauseef666-ctrl/NP-Desktop/releases).
-2. Open the latest release (currently **v0.25.8**).
+2. Open the latest release (currently **v0.26.0**).
 3. Download the file for your platform:
 
 | Platform | File | Notes |
 | --- | --- | --- |
 | Windows 10/11 (x64) | `NP-Desktop-<version>.msi` | Bundles a JRE and the VLC libraries — no separate installs needed |
-| Debian/Ubuntu (amd64) | `np-desktop_<version>_amd64.deb` | Requires the `vlc` package (installed automatically by apt) |
-| Any Linux (x64) | `np-desktop-<version>-linux-x64.tar.gz` | Portable app image; requires `vlc` from your distribution, updates itself in-app |
+| Debian/Ubuntu (amd64) | `np-desktop_<version>_amd64.deb` | Bundles a JRE and the playback runtime — no separate VLC install |
+| Any Linux (x64) | `np-desktop-<version>-linux-x64.tar.gz` | Portable app image; bundles the playback runtime, updates itself in-app |
+| Linux (x64, sandboxed) | `np-desktop-<version>-x86_64.flatpak` | Flatpak bundle; updates through Flatpak |
 | Android | `NewPipe_v<version>.apk` | Android phone and Android TV builds |
 
 *(Exact filenames can vary slightly between releases — use the file listed on the release page.)*
@@ -38,6 +39,7 @@ or:
 ```bash
 sha256sum np-desktop_<version>_amd64.deb
 sha256sum np-desktop-<version>-linux-x64.tar.gz
+sha256sum np-desktop-<version>-x86_64.flatpak
 ```
 
 Compare the output with the corresponding checksum file attached to the release. If they do not match, re-download the file; if the mismatch persists, do not install it and open an issue.
@@ -76,7 +78,7 @@ Unsigned installers are occasionally matched by generic signatures such as `Troj
 
 ## Linux Installation (Debian/Ubuntu)
 
-**Prerequisites:** a Debian-based distribution on amd64, plus the `vlc` package. The package bundles its own JRE and declares `vlc` as a dependency, so `apt` installs the playback runtime automatically.
+**Prerequisites:** a Debian-based distribution on amd64. The package bundles its own JRE **and** the playback runtime (libVLC, its plugins and the codec libraries), so you do **not** need to install VLC separately.
 
 ```bash
 sudo apt install ./np-desktop_<version>_amd64.deb
@@ -97,7 +99,7 @@ The deb package maintainer is `NewPipe e.V. <https://newpipe-ev.de>`.
 
 ## Linux Installation (any distribution, portable)
 
-On Arch, CachyOS, Fedora, openSUSE and other non-Debian distributions use the portable archive. It is the same app image as the Debian package, without dpkg. **Prerequisite:** the VLC runtime of your distribution (`sudo pacman -S vlc`, `sudo dnf install vlc`, `sudo zypper install vlc`).
+On Arch, CachyOS, Fedora, openSUSE and other non-Debian distributions use the portable archive. It is the same app image as the Debian package, without dpkg, and bundles the playback runtime — no VLC package is required.
 
 ```bash
 mkdir -p ~/.local/share/np-desktop ~/.local/bin
@@ -121,15 +123,40 @@ StartupNotify=true
 
 Replace `<you>` with your user name, then start `np-desktop` once from the terminal to confirm the install.
 
+## Linux Installation (Flatpak)
+
+The Flatpak bundle is sandboxed and ships the same app image, JRE and playback runtime. It only asks for network, display, audio, GPU and the Downloads/Pictures folders; your home directory is not exposed.
+
+```bash
+flatpak install --user ./np-desktop-<version>-x86_64.flatpak
+flatpak run io.github.tauseef666_ctrl.NP_Desktop
+```
+
+If a signed repository is published for the release, install it once and let Flatpak handle updates:
+
+```bash
+flatpak remote-add --user --if-not-exists np-desktop \
+  https://tauseef666-ctrl.github.io/NP-Desktop/flatpak/io.github.tauseef666_ctrl.NP_Desktop.flatpakrepo
+flatpak install --user np-desktop io.github.tauseef666_ctrl.NP_Desktop
+flatpak update io.github.tauseef666_ctrl.NP_Desktop
+```
+
+Inside Flatpak the in-app updater is disabled; updates come from `flatpak update`.
+
 ### In-app updates
 
 NP Desktop updates itself from the release channel:
 
 - **Portable install (above):** the app downloads `np-desktop-<version>-linux-x64.tar.gz`, verifies the SHA-256 checksum, stages it next to the running installation, restarts and swaps the directory. No root password is needed and nothing outside `~/.local/share/np-desktop` is touched.
 - **Debian package:** the update downloads the `.deb` and hands it to your software installer (or `pkexec dpkg -i`), which asks for the administrator password.
+- **Flatpak:** the app detects the sandbox and points you to `flatpak update`; it never tries to replace files under `/app`.
 - **Other layouts:** when the installation directory is not writable (for example a system-wide unpack under `/opt`), the app offers the release page instead, because replacing those files needs administrator rights.
 
 ## Troubleshooting
+
+### "The bundled playback engine could not be loaded" on Linux
+
+The packaged app extracts its libVLC runtime into `~/.local/share/NP-Desktop/vlc` (or the Flatpak data directory) on first launch. If that directory is not writable, extract it manually by setting `NEWPIPE_VLC_PATH` to a directory that contains `libvlc.so` and a `plugins/` folder, or reinstall the package. A system VLC installation is only used as a development fallback.
 
 ### "Failed to launch JVM" on Windows
 
@@ -145,13 +172,11 @@ Verify the SHA-256 hash of the original download against the release checksum. I
 
 ### "libVLC is not available" on Linux
 
-The Debian package uses the system VLC runtime. Install it and restart the app:
+Every official Linux package (`.deb`, portable tarball, Flatpak) bundles the playback runtime, so a system VLC installation is not required. If the message appears, the bundled runtime failed to extract or load:
 
-```bash
-sudo apt install vlc
-```
-
-If you installed the package with `dpkg -i` instead of `apt install ./...`, run `sudo apt -f install` once to pull in the dependencies.
+1. Check that `~/.local/share/NP-Desktop/vlc` (or `~/.var/app/io.github.tauseef666_ctrl.NP_Desktop/data/NP-Desktop/vlc` inside Flatpak) exists and is readable.
+2. If it is missing or incomplete, delete that directory and restart the app so it extracts the runtime again.
+3. For a development build without a bundled runtime, point `NEWPIPE_VLC_PATH` at a libVLC installation.
 
 ## Build From Source
 

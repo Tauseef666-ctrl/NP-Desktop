@@ -166,6 +166,8 @@ private fun buildStatusSummary(status: UpdateStatus, currentVersion: String?): S
     UpdateStatus.NotAvailable ->
         "The latest release does not ship an update for this platform yet"
 
+    is UpdateStatus.Managed -> status.message
+
     UpdateStatus.Downloading -> "Downloading the update\u2026"
     UpdateStatus.Installing -> "Preparing the update\u2026"
     is UpdateStatus.Installed ->

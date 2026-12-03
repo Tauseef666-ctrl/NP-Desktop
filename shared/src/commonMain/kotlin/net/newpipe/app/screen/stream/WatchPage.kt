@@ -79,6 +79,7 @@ import net.newpipe.app.composable.ContentThumbnail
 import net.newpipe.app.composable.VideoActionsMenuHost
 import net.newpipe.app.composable.VideoPlayer
 import net.newpipe.app.model.ChannelDetails
+import net.newpipe.app.model.CommentItem
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
 import net.newpipe.app.model.MediaStream
@@ -96,8 +97,13 @@ import net.newpipe.app.ui.trackTextFieldFocus
 import net.newpipe.app.util.formatDuration
 import net.newpipe.app.util.formatSubscriberCount
 import net.newpipe.app.util.formatViewCount
+import net.newpipe.app.viewmodel.stream.CommentRepliesState
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_close
+import newpipe.shared.generated.resources.ic_comment
+import newpipe.shared.generated.resources.ic_expand_less
+import newpipe.shared.generated.resources.ic_expand_more
+import newpipe.shared.generated.resources.ic_favorite
 import newpipe.shared.generated.resources.ic_file_download
 import newpipe.shared.generated.resources.ic_headset
 import newpipe.shared.generated.resources.ic_link
@@ -105,7 +111,10 @@ import newpipe.shared.generated.resources.ic_more_vert
 import newpipe.shared.generated.resources.ic_picture_in_picture
 import newpipe.shared.generated.resources.ic_open_in_new
 import newpipe.shared.generated.resources.ic_playlist_add
+import newpipe.shared.generated.resources.ic_push_pin
 import newpipe.shared.generated.resources.ic_subscriptions
+import newpipe.shared.generated.resources.ic_thumb_up
+import newpipe.shared.generated.resources.ic_verified
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
@@ -117,9 +126,9 @@ import org.koin.compose.koinInject
  * videos scroll independently in a narrower column on the right. On narrow windows everything is
  * stacked in a single scrolling column so the player keeps as much width as possible.
  *
- * Only controls backed by the extraction engine are shown: copying the link, opening the channel
- * and opening the stream in the browser. The extraction engine offers no comments, likes or
- * subscriptions for the desktop build, so those elements are deliberately absent.
+ * Only controls backed by the extraction engine are shown: copying the link, opening the channel,
+ * opening the stream in the browser and reading the comments. Comments are read-only, exactly
+ * like NewPipe's: posting, editing, deleting and liking require an account and are not supported.
  */
 @Composable
 internal fun WatchPage(
@@ -131,12 +140,25 @@ internal fun WatchPage(
     relatedItems: List<ContentItem>,
     loadingMoreRelated: Boolean,
     hasMoreRelated: Boolean,
+    comments: List<CommentItem>,
+    commentsLoading: Boolean,
+    commentsLoaded: Boolean,
+    commentsError: String?,
+    commentsDisabled: Boolean,
+    hasMoreComments: Boolean,
+    loadingMoreComments: Boolean,
+    commentReplies: Map<String, CommentRepliesState>,
     modifier: Modifier = Modifier,
     onToggleImmersive: () -> Unit,
     onClosePlayer: () -> Unit,
     onNext: (() -> Unit)?,
     onPrevious: (() -> Unit)?,
     onLoadMoreRelated: () -> Unit,
+    onLoadMoreComments: () -> Unit,
+    onRetryComments: () -> Unit,
+    onToggleCommentReplies: (CommentItem) -> Unit,
+    onLoadMoreCommentReplies: (String) -> Unit,
+    onOpenCommentAuthor: (String) -> Unit,
     onSelectVideo: (MediaStream) -> Unit,
     onSelectAudio: (MediaStream) -> Unit,
     onPlay: () -> Unit,
@@ -195,6 +217,24 @@ internal fun WatchPage(
                         onToggleAudioOnly = onToggleAudioOnly,
                         onOpenPopup = onOpenPopup,
                         onDownload = onDownload
+                    )
+
+                    CommentsSection(
+                        comments = comments,
+                        loading = commentsLoading,
+                        loaded = commentsLoaded,
+                        error = commentsError,
+                        disabled = commentsDisabled,
+                        hasMore = hasMoreComments,
+                        loadingMore = loadingMoreComments,
+                        replies = commentReplies,
+                        onLoadMore = onLoadMoreComments,
+                        onRetry = onRetryComments,
+                        onToggleReplies = onToggleCommentReplies,
+                        onLoadMoreReplies = onLoadMoreCommentReplies,
+                        onOpenAuthor = onOpenCommentAuthor,
+                        onSeekTo = onSeekTo,
+                        modifier = Modifier.padding(top = Spacing.xl, bottom = Spacing.lg)
                     )
                 }
 
@@ -259,6 +299,26 @@ internal fun WatchPage(
                         onToggleAudioOnly = onToggleAudioOnly,
                         onOpenPopup = onOpenPopup,
                         onDownload = onDownload
+                    )
+                }
+
+                item(key = "comments") {
+                    CommentsSection(
+                        comments = comments,
+                        loading = commentsLoading,
+                        loaded = commentsLoaded,
+                        error = commentsError,
+                        disabled = commentsDisabled,
+                        hasMore = hasMoreComments,
+                        loadingMore = loadingMoreComments,
+                        replies = commentReplies,
+                        onLoadMore = onLoadMoreComments,
+                        onRetry = onRetryComments,
+                        onToggleReplies = onToggleCommentReplies,
+                        onLoadMoreReplies = onLoadMoreCommentReplies,
+                        onOpenAuthor = onOpenCommentAuthor,
+                        onSeekTo = onSeekTo,
+                        modifier = Modifier.padding(bottom = Spacing.lg)
                     )
                 }
 
@@ -807,6 +867,469 @@ private fun StreamDetails.toContentItem() = ContentItem(
 )
 
 /**
+ * The read-only comments below a stream: pagination, replies and the service's own markers.
+ *
+ * The section never offers a composer or a like button, because both would require a signed-in
+ * account. Timestamps inside comments seek the player like timestamps in the description do.
+ */
+@Composable
+private fun CommentsSection(
+    comments: List<CommentItem>,
+    loading: Boolean,
+    loaded: Boolean,
+    error: String?,
+    disabled: Boolean,
+    hasMore: Boolean,
+    loadingMore: Boolean,
+    replies: Map<String, CommentRepliesState>,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onToggleReplies: (CommentItem) -> Unit,
+    onLoadMoreReplies: (String) -> Unit,
+    onOpenAuthor: (String) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Icon(
+                painter = painterResource(Res.drawable.ic_comment),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Comments",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        Spacer(modifier = Modifier.size(Spacing.sm))
+
+        val empty = comments.isEmpty()
+        when {
+            (loading || !loaded) && empty -> CommentStatus(
+                text = "Loading comments\u2026",
+                loading = true
+            )
+
+            error != null && empty -> CommentStatus(
+                text = error,
+                onRetry = onRetry
+            )
+
+            disabled -> CommentStatus(
+                text = "Comments are disabled for this video."
+            )
+
+            loaded && empty -> CommentStatus(
+                text = "No comments yet."
+            )
+
+            else -> {
+                comments.forEachIndexed { index, comment ->
+                    if (index > 0) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant)
+                        )
+                    }
+                    CommentThread(
+                        comment = comment,
+                        replies = replies,
+                        onToggleReplies = onToggleReplies,
+                        onLoadMoreReplies = onLoadMoreReplies,
+                        onOpenAuthor = onOpenAuthor,
+                        onSeekTo = onSeekTo
+                    )
+                }
+
+                if (error != null && !empty) {
+                    CommentStatus(
+                        text = error,
+                        onRetry = onRetry,
+                        modifier = Modifier.padding(top = Spacing.sm)
+                    )
+                }
+
+                if (hasMore) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = Spacing.sm),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (loadingMore) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            TextButton(onClick = onLoadMore) {
+                                Text("Load more comments")
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "No more comments",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Spacing.md)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A single comment with its author, markers, body and replies.
+ */
+@Composable
+private fun CommentThread(
+    comment: CommentItem,
+    replies: Map<String, CommentRepliesState>,
+    onToggleReplies: (CommentItem) -> Unit,
+    onLoadMoreReplies: (String) -> Unit,
+    onOpenAuthor: (String) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    depth: Int = 0
+) {
+    val replyState = replies[comment.id]
+    val authorClick = comment.authorUrl?.let { url ->
+        Modifier.clickable { onOpenAuthor(url) }
+    } ?: Modifier
+    val linkStyle = SpanStyle(
+        color = MaterialTheme.colorScheme.primary,
+        textDecoration = TextDecoration.Underline
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (depth == 0) 0.dp else 40.dp,
+                top = if (depth == 0) Spacing.md else Spacing.sm,
+                bottom = Spacing.sm
+            ),
+        verticalAlignment = Alignment.Top
+    ) {
+        CommentAvatar(
+            avatarUrl = comment.authorAvatarUrl,
+            name = comment.author,
+            sizeDp = if (depth == 0) 36 else 28
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = Spacing.md)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = comment.author,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = authorClick
+                )
+
+                if (comment.isUploaderVerified) {
+                    Icon(
+                        painter = painterResource(Res.drawable.ic_verified),
+                        contentDescription = "Verified",
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                comment.uploadDate?.let { date ->
+                    Text(
+                        text = date,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = Spacing.sm)
+                    )
+                }
+            }
+
+            if (comment.isPinned || comment.isHeartedByUploader) {
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+                ) {
+                    if (comment.isPinned) {
+                        CommentBadge(Res.drawable.ic_push_pin, "Pinned by creator")
+                    }
+                    if (comment.isHeartedByUploader) {
+                        CommentBadge(Res.drawable.ic_favorite, "Liked by creator")
+                    }
+                }
+            }
+
+            if (comment.text.isNotBlank()) {
+                Spacer(modifier = Modifier.size(Spacing.xs))
+                SelectionContainer {
+                    Text(
+                        text = annotateTextWithLinks(
+                            text = comment.text,
+                            linkStyle = linkStyle,
+                            onSeekTo = onSeekTo
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.padding(top = Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.md)
+            ) {
+                comment.streamPositionSeconds?.let { seconds ->
+                    Text(
+                        text = formatDuration(seconds.toLong()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable {
+                            onSeekTo(seconds * 1_000L)
+                        }
+                    )
+                }
+
+                val likeLabel = comment.textualLikeCount
+                    ?: comment.likeCount?.let { formatViewCount(it.toLong()) }
+                if (likeLabel != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_thumb_up),
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = likeLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (comment.hasReplies) {
+                    TextButton(
+                        onClick = { onToggleReplies(comment) },
+                        contentPadding = PaddingValues(horizontal = Spacing.xs)
+                    ) {
+                        Text(
+                            text = when {
+                                replyState?.loading == true -> "Loading replies\u2026"
+                                replyState?.error != null -> "Retry replies"
+                                replyState?.expanded == true -> "Hide replies"
+                                else -> comment.replyCount?.takeIf { it > 0 }
+                                    ?.let { "View $it replies" }
+                                    ?: "View replies"
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Icon(
+                            painter = painterResource(
+                                if (replyState?.expanded == true) {
+                                    Res.drawable.ic_expand_less
+                                } else {
+                                    Res.drawable.ic_expand_more
+                                }
+                            ),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            if (replyState?.expanded == true) {
+                if (replyState.loading && replyState.items.isEmpty()) {
+                    Row(
+                        modifier = Modifier.padding(start = Spacing.sm, top = Spacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Loading replies\u2026",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                replyState.error?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = Spacing.sm, top = Spacing.xs)
+                    )
+                }
+
+                replyState.items.forEach { reply ->
+                    if (depth < 2) {
+                        CommentThread(
+                            comment = reply,
+                            replies = replies,
+                            onToggleReplies = onToggleReplies,
+                            onLoadMoreReplies = onLoadMoreReplies,
+                            onOpenAuthor = onOpenAuthor,
+                            onSeekTo = onSeekTo,
+                            depth = depth + 1
+                        )
+                    }
+                }
+
+                if (replyState.hasMore) {
+                    TextButton(
+                        onClick = { onLoadMoreReplies(comment.id) },
+                        contentPadding = PaddingValues(horizontal = Spacing.xs),
+                        modifier = Modifier.padding(start = 32.dp)
+                    ) {
+                        Text(
+                            text = if (replyState.loading) {
+                                "Loading more replies\u2026"
+                            } else {
+                                "Load more replies"
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The author avatar of a comment with a letter fallback while the image is missing.
+ */
+@Composable
+private fun CommentAvatar(
+    avatarUrl: String?,
+    name: String,
+    sizeDp: Int
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        if (avatarUrl != null) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text(
+                text = name.take(1).uppercase(),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * A small marker such as "Pinned by creator".
+ */
+@Composable
+private fun CommentBadge(
+    icon: DrawableResource,
+    label: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            modifier = Modifier.size(12.dp),
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+/**
+ * A placeholder or error state of the comments section.
+ */
+@Composable
+private fun CommentStatus(
+    text: String,
+    loading: Boolean = false,
+    onRetry: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(Radius.md)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (onRetry != null) {
+                TextButton(
+                    onClick = onRetry,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("Retry")
+                }
+            }
+        }
+    }
+}
+
+/**
  * The description panel: metadata, the description and an expand action.
  */
 @Composable
@@ -853,8 +1376,8 @@ private fun DescriptionPanel(
 
             SelectionContainer {
                 Text(
-                    text = annotateDescription(
-                        description = description,
+                    text = annotateTextWithLinks(
+                        text = description,
                         linkStyle = linkStyle,
                         onSeekTo = onSeekTo
                     ),
@@ -878,18 +1401,18 @@ private fun DescriptionPanel(
 }
 
 /**
- * Marks urls and timestamps in the description as links, so they can be opened or used to seek.
+ * Marks urls and timestamps in a text as links, so they can be opened or used to seek.
  */
-private fun annotateDescription(
-    description: String,
+private fun annotateTextWithLinks(
+    text: String,
     linkStyle: SpanStyle,
     onSeekTo: (Long) -> Unit
 ): AnnotatedString = buildAnnotatedString {
-    append(description)
+    append(text)
 
     val styles = TextLinkStyles(style = linkStyle)
 
-    URL_PATTERN.findAll(description).forEach { match ->
+    URL_PATTERN.findAll(text).forEach { match ->
         addLink(
             LinkAnnotation.Url(
                 url = match.value,
@@ -900,7 +1423,7 @@ private fun annotateDescription(
         )
     }
 
-    TIMESTAMP_PATTERN.findAll(description).forEach { match ->
+    TIMESTAMP_PATTERN.findAll(text).forEach { match ->
         val positionMs = parseTimestamp(match.value) ?: return@forEach
         addLink(
             LinkAnnotation.Clickable(

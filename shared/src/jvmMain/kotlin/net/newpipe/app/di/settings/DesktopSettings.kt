@@ -8,6 +8,7 @@ package net.newpipe.app.di.settings
 import co.touchlab.kermit.Logger
 import com.russhwolf.settings.PropertiesSettings
 import com.russhwolf.settings.Settings
+import net.newpipe.app.platform.DesktopPaths
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Properties
@@ -16,10 +17,25 @@ import java.util.prefs.Preferences
 /**
  * The file that stores the application settings of the desktop build.
  */
-fun settingsFile(): File {
-    val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
-        ?: System.getProperty("user.home") ?: "."
-    return File(File(appData, "NP-Desktop"), "settings.properties")
+fun settingsFile(): File = File(DesktopPaths.configDir(), "settings.properties")
+
+/**
+ * Copies the settings of a pre-0.26 Linux installation from the old `~/NP-Desktop` location
+ * into the XDG configuration directory. The migration runs only when the new file does not
+ * exist yet, so a user who changes a setting afterwards is never overwritten by stale data.
+ */
+private fun migrateLegacyLinuxSettings(target: File) {
+    if (DesktopPaths.isFlatpak || target.exists()) return
+    if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) return
+    val legacy = File(DesktopPaths.legacyLinuxDataDir(), "settings.properties")
+    if (!legacy.isFile) return
+    runCatching {
+        target.parentFile?.mkdirs()
+        legacy.copyTo(target, overwrite = false)
+        Logger.i(messageString = "Migrated the settings to ${target.absolutePath}")
+    }.onFailure { exception ->
+        Logger.w(messageString = "The old settings could not be migrated", throwable = exception)
+    }
 }
 
 /**
@@ -143,6 +159,7 @@ private class PersistingFileSettings(
 fun desktopSettings(): Settings {
     val file = settingsFile()
     file.parentFile?.mkdirs()
+    migrateLegacyLinuxSettings(file)
     val properties = Properties()
     if (file.exists()) {
         runCatching {
