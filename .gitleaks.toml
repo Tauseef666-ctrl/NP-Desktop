@@ -19,6 +19,10 @@ paths = [
   # YouTube publishes this request key in its own web client page source; it is a public
   # platform constant, not a project credential.
   '''app/src/main/java/org/schabi/newpipe/util/potoken/PoTokenWebView.kt''',
+  # Documentation that names standard JCE cipher parameters; the generic-api-key heuristic
+  # mistakes the "AES-256-GCM" notation for a credential. The file no longer exists at HEAD,
+  # but old branches still contain it and gitleaks scans every fetched ref.
+  '''BACKUP_FORMAT.md''',
   '''gradle/wrapper/gradle-wrapper.jar''',
   '''.*\.png''',
 ]
