@@ -136,7 +136,7 @@ object UpdateService {
     suspend fun checkForUpdate(): UpdateStatus {
         if (DesktopPaths.isFlatpak) {
             val managed = UpdateStatus.Managed(
-                "Updates are managed by Flatpak. Run `flatpak update` to install a newer version."
+                "Updates are managed outside the app. Install the newer Flatpak bundle from the release page, or run `flatpak update` if this install uses a signed repository."
             )
             updateStatus(managed)
             return managed
@@ -171,7 +171,7 @@ object UpdateService {
         if (DesktopPaths.isFlatpak) {
             updateStatus(
                 UpdateStatus.Managed(
-                    "Updates are managed by Flatpak. Run `flatpak update` to install a newer version."
+                    "Updates are managed outside the app. Install the newer Flatpak bundle from the release page, or run `flatpak update` if this install uses a signed repository."
                 )
             )
             return
