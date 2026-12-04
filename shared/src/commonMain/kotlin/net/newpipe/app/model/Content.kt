@@ -87,6 +87,10 @@ data class StreamDetails(
     val description: String? = null,
     val durationSeconds: Long? = null,
     val viewCount: Long? = null,
+    /** The number of likes, or `null` when the service does not expose it. */
+    val likeCount: Long? = null,
+    /** The number of dislikes, or `null` when the service does not expose it. */
+    val dislikeCount: Long? = null,
     val uploadDate: String? = null,
     val liveNow: Boolean = false,
     val videoStreams: List<MediaStream> = emptyList(),

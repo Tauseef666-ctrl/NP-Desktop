@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -57,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import co.touchlab.kermit.Logger
@@ -72,6 +74,8 @@ import net.newpipe.app.service.PlaybackController
 import net.newpipe.app.service.DownloadRepository
 import net.newpipe.app.service.MediaDownloader
 import net.newpipe.app.service.PopupPlayer
+import net.newpipe.app.service.UploadNotificationRepository
+import net.newpipe.app.service.UploadNotificationService
 import net.newpipe.app.ui.Breakpoints
 import net.newpipe.app.ui.Layout
 import net.newpipe.app.ui.PlayerUiState
@@ -90,6 +94,9 @@ import newpipe.shared.generated.resources.ic_sports_esports
 import newpipe.shared.generated.resources.ic_subscriptions
 import newpipe.shared.generated.resources.ic_trending_up
 import newpipe.shared.generated.resources.ic_history
+import newpipe.shared.generated.resources.ic_notifications
+import newpipe.shared.generated.resources.ic_thumb_up
+import newpipe.shared.generated.resources.ic_watch_later
 import newpipe.shared.generated.resources.ic_home
 import newpipe.shared.generated.resources.ic_np_desktop_logo
 import newpipe.shared.generated.resources.ic_language
@@ -155,7 +162,10 @@ private val shellSections = listOf(
         label = "Library",
         entries = listOf(
             ShellEntry(Destination.Subscriptions, "Feed", Res.drawable.ic_subscriptions),
+            ShellEntry(Destination.Notifications, "Notifications", Res.drawable.ic_notifications),
             ShellEntry(Destination.History, "History", Res.drawable.ic_history),
+            ShellEntry(Destination.WatchLater, "Watch later", Res.drawable.ic_watch_later),
+            ShellEntry(Destination.LikedVideos, "Liked", Res.drawable.ic_thumb_up),
             ShellEntry(Destination.Downloads, "Downloads", Res.drawable.ic_file_download),
             ShellEntry(Destination.LocalPlaylists, "Playlists", Res.drawable.ic_playlist_play)
         )
@@ -192,8 +202,16 @@ fun ModernShell(
     contentRepository: ContentRepository = koinInject(),
     downloader: MediaDownloader = koinInject(),
     downloadRepository: DownloadRepository = koinInject(),
+    notificationRepository: UploadNotificationRepository = koinInject(),
+    notificationService: UploadNotificationService = koinInject(),
     content: @Composable () -> Unit
 ) {
+    LaunchedEffect(Unit) {
+        notificationService.start()
+    }
+    val unreadNotifications by notificationRepository.notifications.collectAsState()
+    val unreadNotificationCount = unreadNotifications.count { !it.read }
+
     val edgeInteraction = remember { MutableInteractionSource() }
     val edgeHovered by edgeInteraction.collectIsHoveredAsState()
     val railInteraction = remember { MutableInteractionSource() }
@@ -385,21 +403,68 @@ fun ModernShell(
                     )
                 }
             } else {
-                // A small, transparent search shortcut in the top right corner of every screen.
+                // Small, transparent shortcuts in the top right corner of every screen: the
+                // notification centre with its unread badge and the search.
                 if (!immersive) {
-                    IconButton(
-                        onClick = { onNavigate(Destination.Search) },
+                    Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = Spacing.xs, end = Spacing.xs)
-                            .size(32.dp)
+                            .padding(top = Spacing.xs, end = Spacing.xs),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            painter = painterResource(Res.drawable.ic_search),
-                            contentDescription = "Search",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
-                        )
+                        IconButton(
+                            onClick = { onNavigate(Destination.Notifications) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box {
+                                Icon(
+                                    painter = painterResource(Res.drawable.ic_notifications),
+                                    contentDescription = if (unreadNotificationCount > 0) {
+                                        "$unreadNotificationCount unread uploads"
+                                    } else {
+                                        "Notifications"
+                                    },
+                                    tint = if (unreadNotificationCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                if (unreadNotificationCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(12.dp)
+                                    ) {
+                                        Text(
+                                            text = if (unreadNotificationCount > 9) {
+                                                "9+"
+                                            } else {
+                                                unreadNotificationCount.toString()
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { onNavigate(Destination.Search) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_search),
+                                contentDescription = "Search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
@@ -566,6 +631,13 @@ private fun NavigationRailItem(
     val hovered by interactionSource.collectIsHoveredAsState()
     val focused by interactionSource.collectIsFocusedAsState()
     val bringIntoView = remember { BringIntoViewRequester() }
+    val notificationRepository: UploadNotificationRepository = koinInject()
+    val notifications by notificationRepository.notifications.collectAsState()
+    val unread = if (entry.destination == Destination.Notifications) {
+        notifications.count { !it.read }
+    } else {
+        0
+    }
 
     // Television focus: the row is scrolled into view before it is highlighted, so the visible
     // focus indicator is never clipped.
@@ -625,15 +697,41 @@ private fun NavigationRailItem(
             modifier = Modifier.size(18.dp)
         )
 
+        if (unread > 0 && !expanded) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
+
         if (expanded) {
             Text(
                 text = entry.label,
-                modifier = Modifier.padding(start = Spacing.sm),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = Spacing.sm),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = contentColor,
                 maxLines = 1
             )
+            if (unread > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = Spacing.xs)
+                ) {
+                    Text(
+                        text = if (unread > 99) "99+" else unread.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
         }
     }
 }

@@ -17,6 +17,11 @@ permissions:
   security-events: write
   actions: read
 
+env:
+  JAVA_VERSION: '21'
+  DEPENDENCY_CHECK_VERSION: '13.0.0'
+  GITLEAKS_VERSION: '8.30.1'
+
 jobs:
   codeql:
     name: CodeQL (Java/Kotlin)
@@ -26,12 +31,28 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v6
-      - uses: github/codeql-action/init@v3
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - uses: github/codeql-action/init@v4
         with:
           languages: java-kotlin
           queries: security-and-quality
-      - uses: github/codeql-action/autobuild@v3
-      - uses: github/codeql-action/analyze@v3
+          # The Kotlin Multiplatform build is not detected reliably by autobuild, so the
+          # analysis compiles the desktop target explicitly below.
+          build-mode: manual
+
+      - name: Compile the desktop target for the analysis
+        run: |
+          ./gradlew :shared:compileKotlinJvm :desktopApp:compileKotlin \
+            --no-daemon --no-configuration-cache
+
+      - uses: github/codeql-action/analyze@v4
 
   dependency-check:
     name: Dependency-Check, Trivy and SBOM
@@ -39,15 +60,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
         with:
-          java-version: 21
+          java-version: ${{ env.JAVA_VERSION }}
           distribution: temurin
           cache: gradle
 
       - name: Cache the NVD data
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.dependency-check/data
           key: dependency-check-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
@@ -55,12 +76,15 @@ jobs:
             dependency-check-${{ runner.os }}-
 
       - name: Build the desktop app image
-        run: ./gradlew :desktopApp:createReleaseDistributable --no-daemon
+        run: |
+          ./gradlew :desktopApp:createReleaseDistributable \
+            --no-daemon --no-configuration-cache
 
       - name: Locate the app image
         id: locate
         run: |
-          app=$(find desktopApp/build/compose/binaries/main-release/app -maxdepth 1 -mindepth 1 -type d | head -n 1)
+          app=$(find desktopApp/build/compose/binaries/main-release/app \
+            -maxdepth 1 -mindepth 1 -type d | head -n 1)
           test -n "$app"
           echo "APP_DIR=$app" >> "$GITHUB_OUTPUT"
 
@@ -69,7 +93,7 @@ jobs:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: |
           curl -fsSL -o /tmp/dependency-check.zip \
-            https://github.com/dependency-check/DependencyCheck/releases/download/v12.1.0/dependency-check-12.1.0-release.zip
+            "https://github.com/dependency-check/DependencyCheck/releases/download/v${DEPENDENCY_CHECK_VERSION}/dependency-check-${DEPENDENCY_CHECK_VERSION}-release.zip"
           unzip -q /tmp/dependency-check.zip -d /tmp
           args=(
             --project "NP Desktop"
@@ -78,7 +102,6 @@ jobs:
             --format JSON
             --out dependency-check-report
             --failOnCVSS 7
-            --enableExperimental
           )
           if [ -n "$NVD_API_KEY" ]; then
             args+=(--nvdApiKey "$NVD_API_KEY")
@@ -86,7 +109,7 @@ jobs:
           /tmp/dependency-check/bin/dependency-check.sh "${args[@]}"
 
       - name: Run Trivy on the packaged libraries
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.36.0
         with:
           scan-type: fs
           scan-ref: ${{ steps.locate.outputs.APP_DIR }}/lib/app
@@ -96,19 +119,24 @@ jobs:
           format: table
 
       - name: Generate a CycloneDX SBOM
+        if: always()
         uses: anchore/sbom-action@v0
         with:
           path: ${{ steps.locate.outputs.APP_DIR }}
           format: cyclonedx-json
           output-file: sbom-linux.cyclonedx.json
-          artifact-name: sbom-linux.cyclonedx.json
+          upload-artifact: false
+          upload-release-assets: false
 
-      - name: Upload the dependency report
+      - name: Upload the reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: dependency-check-report
-          path: dependency-check-report/
+          name: security-reports
+          path: |
+            dependency-check-report/
+            sbom-linux.cyclonedx.json
+          if-no-files-found: warn
           retention-days: 14
 
   gitleaks:
@@ -118,6 +146,21 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # The gitleaks GitHub action requires a paid licence for organisations; the CLI is free
+      # and scans the same history with the repository configuration.
+      - name: Install gitleaks
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks version
+
+      - name: Scan the repository history
+        run: |
+          /tmp/gitleaks detect \
+            --source . \
+            --config .gitleaks.toml \
+            --redact \
+            --verbose \
+            --exit-code 1

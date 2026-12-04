@@ -123,6 +123,8 @@ StartupNotify=true
 
 Replace `<you>` with your user name, then start `np-desktop` once from the terminal to confirm the install.
 
+On first launch after upgrading from a pre-0.26 build, Linux settings are migrated from `~/NP-Desktop/settings.properties` to `~/.config/NP-Desktop/settings.properties`. The migration only runs while the new file does not exist; the old directory is left untouched, so you can remove it after confirming your subscriptions and history are intact.
+
 ## Linux Installation (Flatpak)
 
 The Flatpak bundle is sandboxed and ships the same app image, JRE and playback runtime. It only asks for network, display, audio, GPU and the Downloads/Pictures folders; your home directory is not exposed.

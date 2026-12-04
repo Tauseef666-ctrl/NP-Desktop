@@ -41,6 +41,7 @@ command -v flatpak >/dev/null 2>&1 || fail "flatpak is not installed"
 rm -rf "$OUT"
 mkdir -p "$STAGE/files" "$STAGE/bin" \
     "$STAGE/export/share/applications" \
+    "$STAGE/export/share/metainfo" \
     "$STAGE/export/share/icons/hicolor/256x256/apps"
 
 cp -a "$APP_IMAGE/." "$STAGE/files/"
@@ -65,6 +66,39 @@ Type=Application
 Categories=AudioVideo;Video;Network;
 Keywords=YouTube;PeerTube;SoundCloud;video;streaming;
 StartupWMClass=NP-Desktop
+EOF
+
+# AppStream metadata: Flatpak and software centres expect it next to the desktop file.
+RELEASE_DATE=$(date -u -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y-%m-%d)
+cat > "$STAGE/export/share/metainfo/$APP_ID.metainfo.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>$APP_ID</id>
+  <name>NP Desktop</name>
+  <summary>Libre lightweight streaming client</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      NP Desktop plays video and audio from YouTube and other supported services without ads,
+      tracking or an account. Subscriptions, history and preferences stay on the device.
+    </p>
+    <p>
+      The application bundles its own Java runtime and playback runtime, so no separate VLC or
+      Java installation is required.
+    </p>
+  </description>
+  <launchable type="desktop-id">$APP_ID.desktop</launchable>
+  <url type="homepage">https://github.com/Tauseef666-ctrl/NP-Desktop</url>
+  <url type="bugtracker">https://github.com/Tauseef666-ctrl/NP-Desktop/issues</url>
+  <developer id="io.github.tauseef666_ctrl">
+    <name>Tauseef Khan</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="$VERSION" date="$RELEASE_DATE"/>
+  </releases>
+</component>
 EOF
 
 # The runtime supplies glibc, the graphics stack and the audio servers. The app only gets

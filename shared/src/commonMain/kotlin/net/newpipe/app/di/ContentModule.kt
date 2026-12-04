@@ -5,13 +5,17 @@
 
 package net.newpipe.app.di
 
+import net.newpipe.app.preferences.NotificationPreferences
 import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.DownloadRepository
 import net.newpipe.app.service.MediaDownloader
 import net.newpipe.app.service.PlaylistRepository
 import net.newpipe.app.service.QueueRepository
+import net.newpipe.app.service.SavedVideosRepository
 import net.newpipe.app.service.SearchHistoryRepository
 import net.newpipe.app.service.SubscriptionRepository
+import net.newpipe.app.service.UploadNotificationRepository
+import net.newpipe.app.service.UploadNotificationService
 import net.newpipe.app.service.PlaybackController
 import net.newpipe.app.service.ServiceRegistry
 import net.newpipe.app.service.WatchHistoryRepository
@@ -40,9 +44,13 @@ fun contentModule(
     single { playerUiState ?: PlayerUiState() }
     single { WatchHistoryRepository(get()) }
     single { PlaylistRepository(get()) }
+    single { SavedVideosRepository(get()) }
     single { QueueRepository(get(), get()) }
     single { DownloadRepository(get()) }
     single { SearchHistoryRepository(get()) }
     single { SubscriptionRepository(get()) }
+    single { NotificationPreferences(get()) }
+    single { UploadNotificationRepository(get()) }
+    single { UploadNotificationService(get(), get(), get(), get()) }
     single { MediaDownloader() }
 }

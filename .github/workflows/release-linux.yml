@@ -23,15 +23,18 @@ jobs:
     name: Build Linux Deb, Portable and Flatpak Packages
     # Ubuntu 22.04 keeps the bundled libVLC compatible with Debian 12, Ubuntu 22.04 and newer.
     runs-on: ubuntu-22.04
+    env:
+      FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+      FLATPAK_GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: ${{ env.JAVA_VERSION }}
@@ -99,11 +102,24 @@ jobs:
           tag="${{ github.event.inputs.tag || github.ref_name }}"
           version="${tag#v}"
           tarball="np-desktop-${version}-linux-x64.tar.gz"
-          tar -czf "$tarball" -C "${{ steps.locate.outputs.APP_DIR }}" .
+          # Reproducible tar metadata: sort entries, pin mtimes and ownership, and use the
+          # commit timestamp as SOURCE_DATE_EPOCH so rebuilding a tag yields the same archive.
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 \
+            --numeric-owner -czf "$tarball" -C "${{ steps.locate.outputs.APP_DIR }}" .
           echo "Found tarball: $tarball ($(du -h "$tarball" | cut -f1))"
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
           echo "TARBALL_PATH=$tarball" >> "$GITHUB_OUTPUT"
           echo "TARBALL_NAME=$tarball" >> "$GITHUB_OUTPUT"
+
+      - name: Generate a CycloneDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: ${{ steps.locate.outputs.APP_DIR }}
+          format: cyclonedx-json
+          output-file: np-desktop-${{ steps.portable.outputs.VERSION }}-linux-x86_64.cyclonedx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Smoke test the bundled runtime
         shell: bash
@@ -121,8 +137,6 @@ jobs:
 
       - name: Import the Flatpak signing key
         if: env.FLATPAK_GPG_PRIVATE_KEY != ''
-        env:
-          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
         shell: bash
         run: |
           export FLATPAK_GPG_HOME="$PWD/.gnupg"
@@ -143,6 +157,33 @@ jobs:
             "${{ steps.portable.outputs.VERSION }}" \
             build/flatpak
 
+      - name: Install the Flatpak runtime
+        shell: bash
+        run: |
+          flatpak remote-add --user --if-not-exists flathub \
+            https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08
+
+      - name: Smoke test the Flatpak bundle
+        shell: bash
+        run: |
+          bundle=$(find build/flatpak -maxdepth 1 -name '*.flatpak' | head -n 1)
+          test -n "$bundle"
+          flatpak install --user -y --noninteractive "$bundle"
+          flatpak info io.github.tauseef666_ctrl.NP_Desktop >/dev/null
+          # The launcher, the exported desktop file, the AppStream metadata and the bundled
+          # jars must all be present; this runs without a display or audio server.
+          flatpak run --command=sh io.github.tauseef666_ctrl.NP_Desktop -c '
+            set -e
+            test -x /app/bin/np-desktop
+            test -f /app/share/applications/io.github.tauseef666_ctrl.NP_Desktop.desktop
+            test -f /app/share/metainfo/io.github.tauseef666_ctrl.NP_Desktop.metainfo.xml
+            test -f /app/files/bin/NP-Desktop
+            ls /app/files/lib/app/*.jar >/dev/null
+          '
+          flatpak uninstall --user -y io.github.tauseef666_ctrl.NP_Desktop
+
       - name: Generate SHA-256 checksums
         id: checksum
         shell: bash
@@ -151,17 +192,21 @@ jobs:
           tarball="${{ steps.portable.outputs.TARBALL_PATH }}"
           version="${{ steps.portable.outputs.VERSION }}"
           flatpak="build/flatpak/np-desktop-${version}-x86_64.flatpak"
+          sbom="np-desktop-${version}-linux-x86_64.cyclonedx.json"
           {
             echo "$(sha256sum "$deb" | cut -d' ' -f1)  $(basename "$deb")"
             echo "$(sha256sum "$tarball" | cut -d' ' -f1)  $(basename "$tarball")"
             if [ -f "$flatpak" ]; then
               echo "$(sha256sum "$flatpak" | cut -d' ' -f1)  $(basename "$flatpak")"
             fi
+            if [ -f "$sbom" ]; then
+              echo "$(sha256sum "$sbom" | cut -d' ' -f1)  $(basename "$sbom")"
+            fi
           } > checksums-linux-sha256.txt
           cat checksums-linux-sha256.txt
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-linux
           path: |
@@ -169,6 +214,7 @@ jobs:
             ${{ steps.portable.outputs.TARBALL_PATH }}
             build/flatpak/*.flatpak
             build/flatpak/*.flatpakrepo
+            np-desktop-${{ steps.portable.outputs.VERSION }}-linux-x86_64.cyclonedx.json
             checksums-linux-sha256.txt
           retention-days: 7
 
@@ -185,6 +231,7 @@ jobs:
           assets=(
             "${{ steps.locate.outputs.DEB_PATH }}"
             "${{ steps.portable.outputs.TARBALL_PATH }}"
+            "np-desktop-${{ steps.portable.outputs.VERSION }}-linux-x86_64.cyclonedx.json"
             checksums-linux-sha256.txt
           )
           for file in build/flatpak/*.flatpak build/flatpak/*.flatpakrepo; do

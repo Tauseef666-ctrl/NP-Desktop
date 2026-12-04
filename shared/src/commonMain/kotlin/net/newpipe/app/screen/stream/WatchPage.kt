@@ -14,6 +14,8 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -88,6 +90,7 @@ import net.newpipe.app.model.SubscribedChannel
 import net.newpipe.app.service.PlaybackController
 import net.newpipe.app.service.PlaylistRepository
 import net.newpipe.app.service.QueueRepository
+import net.newpipe.app.service.SavedVideosRepository
 import net.newpipe.app.service.SubscriptionRepository
 import net.newpipe.app.ui.Breakpoints
 import net.newpipe.app.ui.Motion
@@ -113,7 +116,9 @@ import newpipe.shared.generated.resources.ic_open_in_new
 import newpipe.shared.generated.resources.ic_playlist_add
 import newpipe.shared.generated.resources.ic_push_pin
 import newpipe.shared.generated.resources.ic_subscriptions
+import newpipe.shared.generated.resources.ic_thumb_down
 import newpipe.shared.generated.resources.ic_thumb_up
+import newpipe.shared.generated.resources.ic_watch_later
 import newpipe.shared.generated.resources.ic_verified
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
@@ -406,6 +411,11 @@ private fun WatchInformation(
     onDownload: () -> Unit
 ) {
     var playlistDialogVisible by remember { mutableStateOf(false) }
+    val savedVideos: SavedVideosRepository = koinInject()
+    val watchLater by savedVideos.watchLater.collectAsState()
+    val liked by savedVideos.liked.collectAsState()
+    val inWatchLater = watchLater.any { it.url == details.url }
+    val isLiked = liked.any { it.url == details.url }
 
     Column(
         modifier = Modifier
@@ -416,6 +426,11 @@ private fun WatchInformation(
             text = details.title,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold
+        )
+
+        ReactionRow(
+            details = details,
+            modifier = Modifier.padding(top = Spacing.sm)
         )
 
         Spacer(modifier = Modifier.size(Spacing.md))
@@ -451,7 +466,11 @@ private fun WatchInformation(
 
         WatchActionBar(
             audioOnly = audioOnly,
+            inWatchLater = inWatchLater,
+            isLiked = isLiked,
             onSave = { playlistDialogVisible = true },
+            onToggleWatchLater = { savedVideos.toggleWatchLater(details.toContentItem()) },
+            onToggleLiked = { savedVideos.toggleLiked(details.toContentItem()) },
             onToggleAudioOnly = onToggleAudioOnly,
             onOpenPopup = onOpenPopup,
             onDownload = onDownload,
@@ -474,6 +493,70 @@ private fun WatchInformation(
         )
 
 
+    }
+}
+
+/**
+ * The read-only like and dislike counts of the stream.
+ */
+@Composable
+private fun ReactionRow(
+    details: StreamDetails,
+    modifier: Modifier = Modifier
+) {
+    val likes = details.likeCount
+    val dislikes = details.dislikeCount
+    if (likes == null && dislikes == null) return
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        likes?.let {
+            ReactionCount(
+                icon = Res.drawable.ic_thumb_up,
+                count = it,
+                contentDescription = "likes"
+            )
+        }
+        if (dislikes != null && dislikes > 0) {
+            ReactionCount(
+                icon = Res.drawable.ic_thumb_down,
+                count = dislikes,
+                contentDescription = "dislikes"
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReactionCount(
+    icon: DrawableResource,
+    count: Long,
+    contentDescription: String
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(Radius.lg)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = contentDescription,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = formatViewCount(count),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -609,26 +692,46 @@ private fun SubscribeButton(
  * The action bar below the channel: each action shows an icon with its label underneath, like the
  * action bar of the Android client.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WatchActionBar(
     audioOnly: Boolean,
+    inWatchLater: Boolean,
+    isLiked: Boolean,
     onSave: () -> Unit,
+    onToggleWatchLater: () -> Unit,
+    onToggleLiked: () -> Unit,
     onToggleAudioOnly: () -> Unit,
     onOpenPopup: () -> Unit,
     onDownload: () -> Unit,
     onCopyLink: () -> Unit,
     onOpenInBrowser: () -> Unit
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = Spacing.md),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         WatchAction(
             icon = Res.drawable.ic_playlist_add,
             label = "Save",
             onClick = onSave
+        )
+
+        WatchAction(
+            icon = Res.drawable.ic_watch_later,
+            label = "Watch later",
+            selected = inWatchLater,
+            onClick = onToggleWatchLater
+        )
+
+        WatchAction(
+            icon = Res.drawable.ic_thumb_up,
+            label = if (isLiked) "Liked" else "Like",
+            selected = isLiked,
+            onClick = onToggleLiked
         )
 
         WatchAction(
@@ -705,12 +808,17 @@ private fun MoreAction(
 private fun WatchAction(
     icon: DrawableResource,
     label: String,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(Radius.md),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
     ) {
         Column(
             modifier = Modifier
@@ -722,13 +830,23 @@ private fun WatchAction(
             Icon(
                 painter = painterResource(icon),
                 contentDescription = null,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(22.dp),
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
             )
         }
     }

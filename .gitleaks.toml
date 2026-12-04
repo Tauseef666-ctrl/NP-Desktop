@@ -16,6 +16,9 @@ paths = [
   '''shared/src/androidDeviceTest/.*''',
   '''app/src/test/.*''',
   '''app/src/androidTest/.*''',
+  # YouTube publishes this request key in its own web client page source; it is a public
+  # platform constant, not a project credential.
+  '''app/src/main/java/org/schabi/newpipe/util/potoken/PoTokenWebView.kt''',
   '''gradle/wrapper/gradle-wrapper.jar''',
   '''.*\.png''',
 ]

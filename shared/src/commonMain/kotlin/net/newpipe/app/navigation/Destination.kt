@@ -116,5 +116,23 @@ sealed interface Destination : NavKey {
      */
     @Serializable
     data object LocalPlaylists : Destination
+
+    /**
+     * The videos the user saved to watch later.
+     */
+    @Serializable
+    data object WatchLater : Destination
+
+    /**
+     * The videos the user liked locally.
+     */
+    @Serializable
+    data object LikedVideos : Destination
+
+    /**
+     * The new uploads of the subscribed channels, with the check settings.
+     */
+    @Serializable
+    data object Notifications : Destination
 }
 

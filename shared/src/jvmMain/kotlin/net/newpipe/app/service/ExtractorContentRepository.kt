@@ -444,6 +444,8 @@ class ExtractorContentRepository(
             description = info.description?.content,
             durationSeconds = info.duration.takeIf { it > 0 },
             viewCount = info.viewCount.takeIf { it >= 0 },
+            likeCount = info.likeCount.takeIf { it >= 0 },
+            dislikeCount = info.dislikeCount.takeIf { it >= 0 },
             uploadDate = info.textualUploadDate,
             liveNow = info.streamType == StreamType.LIVE_STREAM,
             videoStreams = (info.videoStreams + info.videoOnlyStreams)

@@ -76,6 +76,10 @@ fun SettingsHomeScreen(
                             Destination.DownloadSettings
                         )
 
+                        SettingsCategoryType.NOTIFICATIONS -> navigator.navigateTo(
+                            Destination.Notifications
+                        )
+
                         // TODO: wire remaining sub-screens as they are migrated
                         else -> Unit
                     }

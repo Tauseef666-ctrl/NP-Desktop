@@ -18,10 +18,12 @@ NewPipe (upstream dev)
 │   ├── androidMain extractor-backed implementations (Android)
 │   ├── jvmMain     extractor-backed implementations (Windows desktop) · DB · downloads
 │   └── iosMain     explicit stubs for extractor-backed features
-└── desktopApp/     Kotlin JVM — Windows entry point, window mgmt, VLCJ host, native dialogs
+└── desktopApp/     Kotlin JVM — Windows/Linux entry point, window mgmt, VLCJ host, native dialogs
 ```
 
-**Media engine**: libVLC 3.0.21 driven by **VLCJ 4.11.0**.
+**Media engine**: libVLC 3.0.x (the build host's version) driven by **VLCJ 4.11.0**. Linux release
+packages embed a portable libVLC runtime and extract it on first launch; Windows packages bundle
+the VLC installation from the build machine.
 
 ---
 
@@ -248,8 +250,12 @@ secrets when explicitly configured.
 
 | Path | Purpose |
 |---|---|
-| `%APPDATA%\NewPipe\` | Settings, window state |
-| `%APPDATA%\NewPipe\newpipe.db` | Room database |
-| `%APPDATA%\NewPipe\downloads\` | Default download directory |
-| `%LOCALAPPDATA%\NewPipe\logs\` | Application logs (Kermit) |
-| `libVLC` | Provisioned into the distribution image by the `vlc-setup` plugin |
+| `%APPDATA%\NP-Desktop\` | Settings, window state |
+| `%APPDATA%\NP-Desktop\newpipe.db` | Room database |
+| `%APPDATA%\NP-Desktop\downloads\` | Default download directory |
+| `%APPDATA%\NP-Desktop\logs\` | Application logs (Kermit) |
+| `~/.config/NP-Desktop/` (Linux) | Settings, session and download preferences |
+| `~/.local/share/NP-Desktop/` (Linux) | Extracted libVLC runtime and durable data |
+| `~/.local/state/NP-Desktop/` (Linux) | Logs |
+| `~/.cache/NP-Desktop/` (Linux) | Image and thumbnail cache |
+| `libVLC` | Provisioned into the distribution image by `vlc-setup` (Windows) or built into a portable `vlc-runtime.zip` by `packaging/linux/build-vlc-runtime.sh` (Linux) |

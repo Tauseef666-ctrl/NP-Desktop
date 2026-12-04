@@ -60,6 +60,12 @@ For context when assessing reports:
 
 See [PRIVACY.md](PRIVACY.md) for the full privacy statement.
 
+## Security Checks
+
+The repository runs CodeQL, OWASP Dependency-Check, Trivy, a CycloneDX SBOM and Gitleaks in the
+`Security` GitHub Actions workflow. See [docs/SECURITY_CHECKS.md](docs/SECURITY_CHECKS.md) for what
+each check covers, how to run it locally, and which findings fail the build.
+
 ## Upstream
 
 This is a fork of [NewPipe](https://github.com/TeamNewPipe/NewPipe). If a vulnerability affects shared components, it may also need to be reported upstream.

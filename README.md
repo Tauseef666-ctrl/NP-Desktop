@@ -27,6 +27,9 @@
 - **YouTube video and audio playback** — quality ladder including 1080p+, audio-only listening, and made-for-kids videos (via a local SABR relay)
 - **Search, trending, and subscriptions feeds** — with kiosk sections (Feed, Trending, Live, Gaming, Music, Movies & Shows, Podcasts)
 - **Downloads** — built-in download options UI: muxed or adaptive streams, with quality and format choice
+- **Read-only comments** — paginated comments with replies, pinned/hearted markers, avatars, likes and timestamp seeking, without signing in
+- **Likes and local library** — like/dislike counts on the watch page, plus local Watch later and Liked lists that never leave the device
+- **New-upload notifications** — an in-app notification centre checks subscribed channels while the app is running, with a configurable interval and manual check
 - **Glassmorphism UI** — modern desktop shell with side rail navigation, resizable window, and a unified context menu across feeds, search results, channel pages, history, playlists, and the player
 - **Windows and Android TV form factors** — proper windowing and keyboard shortcuts on desktop; D-pad/remote navigation on TV
 - **Fullscreen player** — toggle with `F` or `F11`; mini-player to keep watching while browsing; media key support
@@ -155,7 +158,7 @@ packaging/flatpak/build-flatpak.sh desktopApp/build/compose/binaries/main-releas
 Portable app image (any distribution):
 
 ```bash
-./gradlew --no-configuration-cache :desktopApp:createReleaseDistributable
+./gradlew --no-configuration-cache :desktopApp:createReleaseDistributable -PvlcPrefix="$PWD/build/vlc-runtime"
 tar -czf np-desktop-linux-x64.tar.gz -C desktopApp/build/compose/binaries/main-release/app/NP-Desktop .
 ```
 
@@ -181,6 +184,8 @@ Start with `good first issue` labeled issues if you are new.
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 or later** (GPL-3.0-or-later). See [LICENSE](LICENSE) for details. SPDX headers in the source follow the [REUSE](https://reuse.software/) convention and credit NewPipe e.V.
+
+Bundled third-party components (libVLC/VLC plugins, VLCJ, FFmpeg/JAVE, JNA, the JRE and the Flatpak runtime) are listed with their licences in [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
 
 ## Security
 

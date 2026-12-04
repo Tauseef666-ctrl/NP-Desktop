@@ -12,8 +12,11 @@ import net.newpipe.app.screen.channel.ChannelScreen
 import net.newpipe.app.screen.downloads.DownloadsScreen
 import net.newpipe.app.screen.feed.FeedScreen
 import net.newpipe.app.screen.home.HomeScreen
+import net.newpipe.app.screen.notifications.NotificationsScreen
 import net.newpipe.app.screen.playlist.PlaylistScreen
 import net.newpipe.app.screen.playlist.PlaylistsScreen
+import net.newpipe.app.screen.saved.SavedVideoList
+import net.newpipe.app.screen.saved.SavedVideosScreen
 import net.newpipe.app.screen.search.SearchScreen
 import net.newpipe.app.screen.settings.AccountSettingsScreen
 import net.newpipe.app.screen.settings.AppearanceSettingsScreen
@@ -128,6 +131,18 @@ fun navModule() = module {
 
     navigation<Destination.LocalPlaylists> {
         PlaylistsScreen()
+    }
+
+    navigation<Destination.WatchLater> {
+        SavedVideosScreen(SavedVideoList.WatchLater)
+    }
+
+    navigation<Destination.LikedVideos> {
+        SavedVideosScreen(SavedVideoList.Liked)
+    }
+
+    navigation<Destination.Notifications> {
+        NotificationsScreen()
     }
 }
 

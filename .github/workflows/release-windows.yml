@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build and release (e.g. v0.29.5)'
+        description: 'Tag to build and release (e.g. v0.26.0)'
         required: true
         type: string
 
@@ -25,13 +25,13 @@ jobs:
       msi_name: ${{ steps.locate.outputs.MSI_NAME }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: ${{ env.JAVA_VERSION }}
@@ -62,9 +62,20 @@ jobs:
             Write-Error "No MSI found in build output"
             exit 1
           }
+          $version = "${{ github.event.inputs.tag || github.ref_name }}".TrimStart('v')
           Write-Host "Found MSI: $($msi.FullName) ($('{0:N2}' -f ($msi.Length / 1MB)) MB)"
           echo "MSI_PATH=$($msi.FullName)" >> $env:GITHUB_OUTPUT
           echo "MSI_NAME=$($msi.Name)" >> $env:GITHUB_OUTPUT
+          echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Generate a CycloneDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: desktopApp/build/compose/binaries/main
+          format: cyclonedx-json
+          output-file: np-desktop-${{ steps.locate.outputs.VERSION }}-windows-x86_64.cyclonedx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Generate SHA-256 checksum
         id: checksum
@@ -73,7 +84,10 @@ jobs:
           $hash = (Get-FileHash "${{ steps.locate.outputs.MSI_PATH }}" -Algorithm SHA256).Hash.ToLower()
           $checksumLine = "$hash  ${{ steps.locate.outputs.MSI_NAME }}"
           Write-Host "Checksum: $checksumLine"
-          echo $checksumLine | Out-File -Encoding utf8NoBOM -FilePath checksums-windows-sha256.txt
+          $sbom = "np-desktop-${{ steps.locate.outputs.VERSION }}-windows-x86_64.cyclonedx.json"
+          $sbomHash = (Get-FileHash $sbom -Algorithm SHA256).Hash.ToLower()
+          $lines = @($checksumLine, "$sbomHash  $sbom")
+          $lines | Out-File -Encoding utf8NoBOM -FilePath checksums-windows-sha256.txt
           echo "SHA256=$hash" >> $env:GITHUB_OUTPUT
 
       - name: Stage MSI artifact
@@ -82,9 +96,10 @@ jobs:
           New-Item -ItemType Directory -Path release-assets -Force | Out-Null
           Copy-Item "${{ steps.locate.outputs.MSI_PATH }}" "release-assets/" -Force
           Copy-Item "checksums-windows-sha256.txt" "release-assets/" -Force
+          Copy-Item "np-desktop-${{ steps.locate.outputs.VERSION }}-windows-x86_64.cyclonedx.json" "release-assets/" -Force
 
       - name: Upload MSI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-msi
           path: release-assets/*
@@ -96,10 +111,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download MSI artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: windows-msi
           path: release-assets/
@@ -127,15 +142,17 @@ jobs:
             ### 📦 Downloads
             | Platform | File | Notes |
             |----------|------|-------|
-            | Windows 10/11 (x64) | `NP-Desktop-${{ steps.tag.outputs.VERSION }}.msi` | Bundles the JRE and VLC |
-            | Debian/Ubuntu (amd64) | `np-desktop_${{ steps.tag.outputs.VERSION }}_amd64.deb` | Requires `vlc` (installed by apt) |
+            | Windows 10/11 (x64) | `NP-Desktop-${{ steps.tag.outputs.VERSION }}.msi` | Bundles the JRE and the VLC playback runtime |
+            | Debian/Ubuntu (amd64) | `np-desktop_${{ steps.tag.outputs.VERSION }}_amd64.deb` | Bundles the JRE and the playback runtime |
             | Any Linux (x64) | `np-desktop-${{ steps.tag.outputs.VERSION }}-linux-x64.tar.gz` | Portable app image, updates itself in-app |
+            | Linux (x64, sandboxed) | `np-desktop-${{ steps.tag.outputs.VERSION }}-x86_64.flatpak` | Flatpak bundle; updates with `flatpak update` |
             | Android | `NewPipe_v${{ steps.tag.outputs.VERSION }}.apk` | Phone and Android TV |
 
             ### 🔒 Verification
             Every asset ships with a SHA-256 checksum file:
             `checksums-windows-sha256.txt`, `checksums-linux-sha256.txt` or
-            `checksums-apk-sha256.txt`.
+            `checksums-apk-sha256.txt`. The Linux checksum file covers the DEB, the portable
+            tarball, the Flatpak bundle and its CycloneDX SBOM.
 
             ```bash
             sha256sum -c checksums-linux-sha256.txt   # Linux
@@ -145,19 +162,23 @@ jobs:
             ```
 
             ### ⚙️ System Requirements
-            - Windows 10/11 (x64), JRE and VLC bundled
-            - Linux x64 with the VLC runtime (`sudo apt install vlc`,
-              `sudo pacman -S vlc`, `sudo dnf install vlc`)
+            - Windows 10/11 (x64): the MSI bundles Java and the VLC runtime
+            - Linux x64: the DEB, portable tarball and Flatpak all bundle Java and VLC; no
+              separate `vlc` package is required
             - Android 6.0 or newer
 
             ### 📝 What's Included
             - Modern desktop UI with Compose Desktop
+            - Read-only comments with replies, pinned/hearted markers and timestamp seeking
+            - Like/dislike counts, local Watch later and Liked lists
+            - New-upload notifications for subscribed channels
             - Side rail navigation, resizable window, fullscreen modes
             - YouTube-like keyboard shortcuts
             - Download manager, local history & subscriptions
             - Multi-service: YouTube, SoundCloud, PeerTube, Bandcamp, media.ccc.de
             - In-app updates: `msiexec` on Windows, the `.deb` on Debian based Linux, a
-              self-replacing portable app image on every other distribution
+              self-replacing portable app image on every other distribution, and
+              `flatpak update` for the Flatpak bundle
 
             ---
             Built with ❤️ from [NewPipe](https://github.com/TeamNewPipe/NewPipe)
@@ -166,6 +187,7 @@ jobs:
           files: |
             release-assets/*.msi
             release-assets/checksums-windows-sha256.txt
+            release-assets/*.cyclonedx.json
           fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
