@@ -49,10 +49,10 @@ material = "1.11.0" # TODO: update to newer version after bug is fixed. See http
 # Material3 must stay binary compatible with the compose foundation that is on the classpath.
 # Material3 1.11.x is built against foundation 1.11.x and fails at runtime with
 # "AbstractMethodError: ... CustomStyle.applyStyle" once foundation 1.12 is used.
-material3 = "1.12.0-alpha03"
+material3 = "1.13.0"
 media = "1.7.1"
 mockitoCore = "5.24.0"
-multiplatform = "1.12.2"
+multiplatform = "1.13.0"
 navigation3 = "1.1.2"
 okhttp = "5.5.0"
 phoenix = "3.0.0"
