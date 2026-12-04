@@ -44,7 +44,7 @@ packaging/flatpak/build-flatpak.sh \
 
 The script exports the app image plus the desktop file, icon and AppStream metadata, then writes
 `build/flatpak/np-desktop-0.26.0-x86_64.flatpak`. It does not need `flatpak-builder` because the
-self-contained app image is copied into `/app/files`.
+self-contained app image is copied into `/app`.
 
 ### Signing
 
@@ -61,7 +61,7 @@ secret exists; without it the release still succeeds and publishes the unsigned 
 ```bash
 flatpak install --user -y build/flatpak/np-desktop-0.26.0-x86_64.flatpak
 flatpak run --command=sh io.github.tauseef666_ctrl.NP_Desktop -c \
-  'test -x /app/bin/np-desktop && ls /app/files/lib/app/*.jar'
+  'test -x /app/bin/np-desktop && ls /app/lib/app/*.jar'
 flatpak uninstall --user -y io.github.tauseef666_ctrl.NP_Desktop
 ```
 

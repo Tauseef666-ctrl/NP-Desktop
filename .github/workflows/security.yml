@@ -89,8 +89,6 @@ jobs:
           echo "APP_DIR=$app" >> "$GITHUB_OUTPUT"
 
       - name: Run OWASP Dependency-Check
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: |
           curl -fsSL -o /tmp/dependency-check.zip \
             "https://github.com/dependency-check/DependencyCheck/releases/download/v${DEPENDENCY_CHECK_VERSION}/dependency-check-${DEPENDENCY_CHECK_VERSION}-release.zip"
@@ -102,14 +100,10 @@ jobs:
             --format JSON
             --out dependency-check-report
             --failOnCVSS 7
+            # Dependency-Check 13 rejects an empty NVD API key, so use the project's NVD 2.0
+            # datafeed mirror. It needs no key and is rebuilt from the NVD every day.
+            --nvdDatafeed "https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz"
           )
-          if [ -n "${NVD_API_KEY:-}" ]; then
-            args+=(--nvdApiKey "$NVD_API_KEY")
-          else
-            # An empty NVD_API_KEY still counts as a configured key and the CLI rejects it;
-            # remove the variable so the public feed is used.
-            unset NVD_API_KEY
-          fi
           mkdir -p dependency-check-report
           /tmp/dependency-check/bin/dependency-check.sh "${args[@]}"
 

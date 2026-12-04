@@ -173,15 +173,19 @@ jobs:
           test -n "$bundle"
           flatpak install --user -y --noninteractive "$bundle"
           flatpak info io.github.tauseef666_ctrl.NP_Desktop >/dev/null
-          # The launcher, the exported desktop file, the AppStream metadata and the bundled
-          # jars must all be present; this runs without a display or audio server.
+          # The desktop file, icon and AppStream metadata are exported next to the deployment,
+          # not into /app. The app image itself is mounted at /app.
+          location=$(flatpak info --user --show-location io.github.tauseef666_ctrl.NP_Desktop)
+          test -f "$location/export/share/applications/io.github.tauseef666_ctrl.NP_Desktop.desktop"
+          test -f "$location/export/share/metainfo/io.github.tauseef666_ctrl.NP_Desktop.metainfo.xml"
+          test -f "$location/export/share/icons/hicolor/256x256/apps/io.github.tauseef666_ctrl.NP_Desktop.png"
+          # The launcher and the bundled jars must be present; this runs without a display or
+          # audio server.
           flatpak run --command=sh io.github.tauseef666_ctrl.NP_Desktop -c '
             set -e
             test -x /app/bin/np-desktop
-            test -f /app/share/applications/io.github.tauseef666_ctrl.NP_Desktop.desktop
-            test -f /app/share/metainfo/io.github.tauseef666_ctrl.NP_Desktop.metainfo.xml
-            test -f /app/files/bin/NP-Desktop
-            ls /app/files/lib/app/*.jar >/dev/null
+            test -x /app/bin/NP-Desktop
+            ls /app/lib/app/*.jar >/dev/null
           '
           flatpak uninstall --user -y io.github.tauseef666_ctrl.NP_Desktop
 

@@ -53,7 +53,7 @@ cp -a "$APP_IMAGE/." "$STAGE/files/"
 mkdir -p "$STAGE/files/bin"
 cat > "$STAGE/files/bin/np-desktop" <<'EOF'
 #!/bin/sh
-exec /app/files/bin/NP-Desktop "$@"
+exec /app/bin/NP-Desktop "$@"
 EOF
 chmod +x "$STAGE/files/bin/np-desktop"
 
