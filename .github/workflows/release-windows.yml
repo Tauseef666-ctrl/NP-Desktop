@@ -145,7 +145,7 @@ jobs:
             | Windows 10/11 (x64) | `NP-Desktop-${{ steps.tag.outputs.VERSION }}.msi` | Bundles the JRE and the VLC playback runtime |
             | Debian/Ubuntu (amd64) | `np-desktop_${{ steps.tag.outputs.VERSION }}_amd64.deb` | Bundles the JRE and the playback runtime |
             | Any Linux (x64) | `np-desktop-${{ steps.tag.outputs.VERSION }}-linux-x64.tar.gz` | Portable app image, updates itself in-app |
-            | Linux (x64, sandboxed) | `np-desktop-${{ steps.tag.outputs.VERSION }}-x86_64.flatpak` | Flatpak bundle; updates with `flatpak update` |
+            | Linux (x64, sandboxed) | `np-desktop-${{ steps.tag.outputs.VERSION }}-x86_64.flatpak` | Flatpak bundle; install the newer bundle to update |
             | Android | `NewPipe_v${{ steps.tag.outputs.VERSION }}.apk` | Phone and Android TV |
 
             ### 🔒 Verification
@@ -176,9 +176,9 @@ jobs:
             - YouTube-like keyboard shortcuts
             - Download manager, local history & subscriptions
             - Multi-service: YouTube, SoundCloud, PeerTube, Bandcamp, media.ccc.de
-            - In-app updates: `msiexec` on Windows, the `.deb` on Debian based Linux, a
-              self-replacing portable app image on every other distribution, and
-              `flatpak update` for the Flatpak bundle
+            - In-app updates: `msiexec` on Windows, the `.deb` on Debian based Linux, and a
+              self-replacing portable app image on every other distribution. The Flatpak sandbox
+              is updated by installing the newer bundle; it never replaces files under `/app`.
 
             ---
             Built with ❤️ from [NewPipe](https://github.com/TeamNewPipe/NewPipe)

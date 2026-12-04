@@ -32,8 +32,9 @@ Release builds must always pass `-PvlcPrefix`.
 
 ## Linux: Flatpak
 
-Requirements: `flatpak` and the `org.freedesktop.Platform//24.08` runtime. The app image must
-already contain the JRE and libVLC.
+Requirements: `flatpak`. The `org.freedesktop.Platform//24.08` runtime is required to install
+and smoke-test the bundle, but not to export it. The app image must already contain the JRE and
+libVLC.
 
 ```bash
 packaging/flatpak/build-flatpak.sh \
@@ -48,8 +49,11 @@ self-contained app image is copied into `/app/files`.
 ### Signing
 
 The bundle is unsigned unless `FLATPAK_GPG_KEY_ID` points at a key in `FLATPAK_GPG_HOME`
-(default `~/.gnupg`). With a key the script also writes a signed OSTree repo, the exported public
-key and an `.flatpakrepo` file. The release workflow imports `FLATPAK_GPG_PRIVATE_KEY` when that
+(default `~/.gnupg`). With a key the script signs the bundle and exports the public key as
+`build/flatpak/io.github.tauseef666_ctrl.NP_Desktop.gpg`; installers can then verify it with
+`flatpak install --gpg-file=...`. Set `FLATPAK_REPO_URL` to the public URL of a repository you
+host to additionally write a signed OSTree repo and a matching `.flatpakrepo` file, which enables
+updates through `flatpak update`. The release workflow imports `FLATPAK_GPG_PRIVATE_KEY` when that
 secret exists; without it the release still succeeds and publishes the unsigned bundle.
 
 ### Smoke test

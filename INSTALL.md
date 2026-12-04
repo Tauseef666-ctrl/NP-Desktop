@@ -13,7 +13,7 @@ This guide covers installing NP Desktop on Windows and Linux, verifying your dow
 | Windows 10/11 (x64) | `NP-Desktop-<version>.msi` | Bundles a JRE and the VLC libraries — no separate installs needed |
 | Debian/Ubuntu (amd64) | `np-desktop_<version>_amd64.deb` | Bundles a JRE and the playback runtime — no separate VLC install |
 | Any Linux (x64) | `np-desktop-<version>-linux-x64.tar.gz` | Portable app image; bundles the playback runtime, updates itself in-app |
-| Linux (x64, sandboxed) | `np-desktop-<version>-x86_64.flatpak` | Flatpak bundle; updates through Flatpak |
+| Linux (x64, sandboxed) | `np-desktop-<version>-x86_64.flatpak` | Flatpak bundle; update by installing the newer bundle |
 | Android | `NewPipe_v<version>.apk` | Android phone and Android TV builds |
 
 *(Exact filenames can vary slightly between releases — use the file listed on the release page.)*
@@ -134,16 +134,22 @@ flatpak install --user ./np-desktop-<version>-x86_64.flatpak
 flatpak run io.github.tauseef666_ctrl.NP_Desktop
 ```
 
-If a signed repository is published for the release, install it once and let Flatpak handle updates:
+When the release includes a public key (`io.github.tauseef666_ctrl.NP_Desktop.gpg`), the bundle is
+signed and can be verified while installing:
 
 ```bash
-flatpak remote-add --user --if-not-exists np-desktop \
-  https://tauseef666-ctrl.github.io/NP-Desktop/flatpak/io.github.tauseef666_ctrl.NP_Desktop.flatpakrepo
-flatpak install --user np-desktop io.github.tauseef666_ctrl.NP_Desktop
-flatpak update io.github.tauseef666_ctrl.NP_Desktop
+flatpak install --user \
+  --gpg-file=io.github.tauseef666_ctrl.NP_Desktop.gpg \
+  ./np-desktop-<version>-x86_64.flatpak
 ```
 
-Inside Flatpak the in-app updater is disabled; updates come from `flatpak update`.
+A standalone `.flatpak` bundle is not attached to an update remote, so install the newer bundle
+when a release comes out. If you host the optional signed OSTree repository described in
+[packaging/README.md](packaging/README.md), add its `.flatpakrepo` file as a remote and use
+`flatpak update` instead.
+
+Inside Flatpak the in-app updater is disabled; the app points you to the release page and never
+tries to replace files under `/app`.
 
 ### In-app updates
 
@@ -151,7 +157,7 @@ NP Desktop updates itself from the release channel:
 
 - **Portable install (above):** the app downloads `np-desktop-<version>-linux-x64.tar.gz`, verifies the SHA-256 checksum, stages it next to the running installation, restarts and swaps the directory. No root password is needed and nothing outside `~/.local/share/np-desktop` is touched.
 - **Debian package:** the update downloads the `.deb` and hands it to your software installer (or `pkexec dpkg -i`), which asks for the administrator password.
-- **Flatpak:** the app detects the sandbox and points you to `flatpak update`; it never tries to replace files under `/app`.
+- **Flatpak:** the app detects the sandbox and points you to the release page; it never tries to replace files under `/app`. Install the newer bundle to update (or use a self-hosted signed repository with `flatpak update`).
 - **Other layouts:** when the installation directory is not writable (for example a system-wide unpack under `/opt`), the app offers the release page instead, because replacing those files needs administrator rights.
 
 ## Troubleshooting

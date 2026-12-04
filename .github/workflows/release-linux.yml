@@ -26,6 +26,7 @@ jobs:
     env:
       FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
       FLATPAK_GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
+      APP_ID: io.github.tauseef666_ctrl.NP_Desktop
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -199,6 +200,9 @@ jobs:
             if [ -f "$flatpak" ]; then
               echo "$(sha256sum "$flatpak" | cut -d' ' -f1)  $(basename "$flatpak")"
             fi
+            if [ -f "build/flatpak/$APP_ID.gpg" ]; then
+              echo "$(sha256sum "build/flatpak/$APP_ID.gpg" | cut -d' ' -f1)  $APP_ID.gpg"
+            fi
             if [ -f "$sbom" ]; then
               echo "$(sha256sum "$sbom" | cut -d' ' -f1)  $(basename "$sbom")"
             fi
@@ -214,6 +218,7 @@ jobs:
             ${{ steps.portable.outputs.TARBALL_PATH }}
             build/flatpak/*.flatpak
             build/flatpak/*.flatpakrepo
+            build/flatpak/*.gpg
             np-desktop-${{ steps.portable.outputs.VERSION }}-linux-x86_64.cyclonedx.json
             checksums-linux-sha256.txt
           retention-days: 7
@@ -234,7 +239,7 @@ jobs:
             "np-desktop-${{ steps.portable.outputs.VERSION }}-linux-x86_64.cyclonedx.json"
             checksums-linux-sha256.txt
           )
-          for file in build/flatpak/*.flatpak build/flatpak/*.flatpakrepo; do
+          for file in build/flatpak/*.flatpak build/flatpak/*.flatpakrepo build/flatpak/*.gpg; do
             [ -f "$file" ] && assets+=("$file")
           done
           gh release upload "$tag" "${assets[@]}" --clobber

@@ -12,8 +12,10 @@
 # The Flatpak runtime only provides the base system (glibc, graphics, audio, Wayland/X11).
 #
 # Environment:
-#   FLATPAK_GPG_KEY_ID  sign the exported commit with this key (optional)
+#   FLATPAK_GPG_KEY_ID  sign the bundle with this key (optional)
 #   FLATPAK_GPG_HOME    GnuPG home that contains the key (default: ~/.gnupg)
+#   FLATPAK_REPO_URL    public URL of a self-hosted OSTree repo; when set, the script also
+#                       exports an update repo and a matching .flatpakrepo file
 
 set -euo pipefail
 
@@ -134,18 +136,26 @@ flatpak build-bundle "${SIGN_ARGS[@]}" --arch="$ARCH" \
 echo "build-flatpak: $(du -h "$BUNDLE" | cut -f1) bundle at $BUNDLE"
 
 if [ -n "${FLATPAK_GPG_KEY_ID:-}" ]; then
-    flatpak build-update-repo "${SIGN_ARGS[@]}" "$REPO"
     gpg --homedir "${FLATPAK_GPG_HOME:-$HOME/.gnupg}" --armor \
         --export "$FLATPAK_GPG_KEY_ID" > "$OUT/$APP_ID.gpg"
+    echo "build-flatpak: exported the public key to $OUT/$APP_ID.gpg"
+fi
+
+if [ -n "${FLATPAK_REPO_URL:-}" ]; then
+    [ -n "${FLATPAK_GPG_KEY_ID:-}" ] ||
+        fail "FLATPAK_REPO_URL requires FLATPAK_GPG_KEY_ID so clients can verify updates"
+    flatpak build-update-repo "${SIGN_ARGS[@]}" "$REPO"
     cat > "$OUT/$APP_ID.flatpakrepo" <<EOF
 [Flatpak Repo]
 Title=NP Desktop
-Url=https://tauseef666-ctrl.github.io/NP-Desktop/flatpak/repo/
+Url=${FLATPAK_REPO_URL%/}/
 Homepage=https://github.com/Tauseef666-ctrl/NP-Desktop
 Comment=Libre lightweight streaming client
 GPGKey=$(base64 -w0 "$OUT/$APP_ID.gpg")
 EOF
     echo "build-flatpak: signed repository and .flatpakrepo written"
+elif [ -n "${FLATPAK_GPG_KEY_ID:-}" ]; then
+    echo "build-flatpak: bundle signed; set FLATPAK_REPO_URL to also export an update repo"
 else
     echo "build-flatpak: FLATPAK_GPG_KEY_ID is not set; the bundle is unsigned"
 fi

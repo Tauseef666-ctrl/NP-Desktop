@@ -107,7 +107,7 @@ A few of the problems this project solves that go beyond wrapping a media player
 
 ## Installation
 
-Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, the portable `linux-x64.tar.gz` for every other Linux distribution, a `.flatpak` bundle for a sandboxed install, or an Android APK. The desktop packages bundle their own JRE and playback runtime, so VLC and Java are **not** separate prerequisites. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app (Flatpak installs update through `flatpak update`).
+Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, the portable `linux-x64.tar.gz` for every other Linux distribution, a `.flatpak` bundle for a sandboxed install, or an Android APK. The desktop packages bundle their own JRE and playback runtime, so VLC and Java are **not** separate prerequisites. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app (install the newer Flatpak bundle to update a sandboxed install).
 
 Step-by-step instructions, including how to handle the Windows SmartScreen warning for unsigned installers, are in [INSTALL.md](INSTALL.md).
 
