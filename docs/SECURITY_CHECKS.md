@@ -30,6 +30,7 @@ dependency-check.sh \
   --scan desktopApp/build/compose/binaries/main-release/app/*/lib/app \
   --format HTML --out dependency-check-report --failOnCVSS 7 \
   --suppression security/dependency-check-suppressions.xml \
+  --disableCentral \
   --nvdDatafeed "https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz"
 
 # Trivy on the same jars
@@ -42,6 +43,8 @@ syft desktopApp/build/compose/binaries/main-release/app -o cyclonedx-json=sbom.c
 
 Dependency-Check uses the Dependency-Check project's NVD 2.0 datafeed mirror instead of the NVD
 API, so no NVD API key is required. The workflow caches the vulnerability database between runs.
+The Maven Central analyzer is disabled: it only adds identifying evidence, and a timeout on
+`search.maven.org` aborts the entire scan with exit code 14.
 
 ## Suppressions
 
