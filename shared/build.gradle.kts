@@ -32,6 +32,31 @@ val buildConfigGenerator by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/kotlin/"))
 }
 
+// JAVE publishes one ffmpeg binary per platform. Depending on the single binary for the build
+// host instead of jave-all-deps keeps every other platform's ffmpeg out of the app image, the
+// SBOM and the dependency scan.
+val javeNative = run {
+    val os = System.getProperty("os.name")
+    val arch = System.getProperty("os.arch")
+    when {
+        os.startsWith("Windows", ignoreCase = true) && arch in setOf("aarch64", "arm64") ->
+            libs.jave.nativebin.win.arm64
+        os.startsWith("Windows", ignoreCase = true) ->
+            libs.jave.nativebin.win64
+        os.startsWith("Mac", ignoreCase = true) && arch in setOf("aarch64", "arm64") ->
+            libs.jave.nativebin.osxm1
+        os.startsWith("Mac", ignoreCase = true) ->
+            libs.jave.nativebin.osx64
+        os.startsWith("Linux", ignoreCase = true) && arch in setOf("aarch64", "arm64") ->
+            libs.jave.nativebin.linux.arm64
+        os.startsWith("Linux", ignoreCase = true) && arch == "arm" ->
+            libs.jave.nativebin.linux.arm32
+        os.startsWith("Linux", ignoreCase = true) ->
+            libs.jave.nativebin.linux64
+        else -> error("No bundled ffmpeg for $os/$arch")
+    }
+}
+
 kotlin {
     jvmToolchain(21)
 
@@ -145,7 +170,6 @@ kotlin {
             // the desktop JVM has to carry it itself for the engine's parser paths.
             implementation(libs.org.json)
             implementation(libs.squareup.okhttp)
-            implementation(libs.squareup.okhttp.brotli)
 
             // Fetcher for Coil, the image loading library used by the content lists
             implementation(libs.coil.network.okhttp)
@@ -153,9 +177,10 @@ kotlin {
             // libVLC bindings, used for the media playback of the desktop application
             implementation(libs.vlcj)
 
-            // Static ffmpeg binaries, used to merge a video-only stream and its audio file
-            // into a single playable video file
-            implementation(libs.jave.all.deps)
+            // Static ffmpeg binary, used to merge a video-only stream and its audio file into a
+            // single playable video file. Only the binary for the build host is packaged.
+            implementation(libs.jave.core)
+            implementation(javeNative)
         }
         val androidDeviceTest by getting {
             dependencies {

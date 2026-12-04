@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+    <!--
+        Each rule is tied to the exact artifact version that was reviewed. When the dependency is
+        upgraded the rule stops matching, so the new version is scanned again instead of inheriting
+        an old exemption.
+    -->
+
+    <suppress>
+        <notes><![CDATA[
+            JNA is a Java Native Access library, not a Java runtime. Dependency-Check maps the
+            "sun"/"oracle" package names inside the jar to Oracle JRE CPEs, so these Java SE
+            vulnerabilities from 2009 cannot apply. JNA 5.14.0 is the current release.
+        ]]></notes>
+        <filePath regex="true">.*/jna-jpms-5\.14\.0-[^/]*\.jar</filePath>
+        <cve>CVE-2009-2475</cve>
+        <cve>CVE-2009-2476</cve>
+        <cve>CVE-2009-2676</cve>
+        <cve>CVE-2009-2689</cve>
+        <cve>CVE-2009-2690</cve>
+        <cve>CVE-2009-2716</cve>
+        <cve>CVE-2009-2717</cve>
+        <cve>CVE-2009-2719</cve>
+        <cve>CVE-2009-2720</cve>
+    </suppress>
+
+    <suppress>
+        <notes><![CDATA[
+            protobuf-java is the Java runtime. CVE-2026-0994 is a recursion-depth bypass in
+            Python's google.protobuf.json_format.ParseDict(); the Java artifact does not contain
+            that code and the upstream advisory lists only the pip package.
+        ]]></notes>
+        <filePath regex="true">.*/protobuf-java-4\.35\.1-[^/]*\.jar</filePath>
+        <cve>CVE-2026-0994</cve>
+    </suppress>
+
+    <suppress>
+        <notes><![CDATA[
+            Square Wire is a Kotlin protobuf code generator and runtime, not the Wire messenger.
+            CVE-2018-8909 affects the Wire Android app and CVE-2023-22737 affects wire-server.
+        ]]></notes>
+        <filePath regex="true">.*/wire-runtime-jvm-6\.4\.1-[^/]*\.jar</filePath>
+        <cve>CVE-2018-8909</cve>
+        <cve>CVE-2023-22737</cve>
+    </suppress>
+</suppressions>

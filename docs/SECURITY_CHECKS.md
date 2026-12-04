@@ -29,6 +29,7 @@ dependency-check.sh \
   --project "NP Desktop" \
   --scan desktopApp/build/compose/binaries/main-release/app/*/lib/app \
   --format HTML --out dependency-check-report --failOnCVSS 7 \
+  --suppression security/dependency-check-suppressions.xml \
   --nvdDatafeed "https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz"
 
 # Trivy on the same jars
@@ -41,6 +42,19 @@ syft desktopApp/build/compose/binaries/main-release/app -o cyclonedx-json=sbom.c
 
 Dependency-Check uses the Dependency-Check project's NVD 2.0 datafeed mirror instead of the NVD
 API, so no NVD API key is required. The workflow caches the vulnerability database between runs.
+
+## Suppressions
+
+False positives are documented in `security/dependency-check-suppressions.xml`. A rule has to name
+the exact artifact version and list the individual CVEs it covers, so an upgrade makes the rule
+stop matching and the new artifact is scanned normally. Rules are only acceptable when the CVE
+cannot apply to the shipped code (for example, a Python-only advisory matched against the Java
+protobuf runtime) or when Dependency-Check matched the wrong product entirely. Real vulnerabilities
+are fixed by upgrading or removing the dependency instead of being suppressed.
+
+The app bundles only the ffmpeg binary for the platform it is built on. JAVE's
+`jave-nativebin-*` packages are selected at configuration time, so Windows and macOS binaries are
+not shipped in, or scanned from, a Linux build.
 
 ## Notes
 

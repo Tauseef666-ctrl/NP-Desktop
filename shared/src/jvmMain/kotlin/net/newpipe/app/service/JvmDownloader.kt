@@ -12,7 +12,6 @@ import okhttp3.CompressionInterceptor
 import okhttp3.Gzip
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.brotli.Brotli
 import org.schabi.newpipe.extractor.downloader.CancellableCall
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Downloader.AsyncCallback
@@ -36,7 +35,9 @@ class JvmDownloader(
     private val client: OkHttpClient = builder
         .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .connectTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .addInterceptor(CompressionInterceptor(Brotli, Gzip))
+        // Gzip only. okhttp-brotli has an unfixed decompression-bomb advisory
+        // (CVE-2023-3782) and the extractor does not need Brotli.
+        .addInterceptor(CompressionInterceptor(Gzip))
         .build()
 
     private val cookies = ConcurrentHashMap<String, String>()

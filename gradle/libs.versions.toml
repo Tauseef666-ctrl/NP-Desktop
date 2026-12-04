@@ -27,7 +27,7 @@ espresso = "3.7.0"
 exoplayer = "2.19.1"
 fragment = "1.9.1"
 groupie = "2.10.1"
-jave = "3.5.0"
+jave = "4.2.0"
 json = "20260522"
 jsoup = "1.23.2"
 junit = "4.13.2"
@@ -148,7 +148,14 @@ google-exoplayer-smoothstreaming = { module = "com.google.android.exoplayer:exop
 google-exoplayer-ui = { module = "com.google.android.exoplayer:exoplayer-ui", version.ref = "exoplayer" }
 jakewharton-phoenix = { module = "com.jakewharton:process-phoenix", version.ref = "phoenix" }
 jakewharton-rxbinding = { module = "com.jakewharton.rxbinding4:rxbinding", version.ref = "rxbinding" }
-jave-all-deps = { module = "ws.schild:jave-all-deps", version.ref = "jave" }
+jave-core = { module = "ws.schild:jave-core", version.ref = "jave" }
+jave-nativebin-linux-arm32 = { module = "ws.schild:jave-nativebin-linux-arm32", version.ref = "jave" }
+jave-nativebin-linux-arm64 = { module = "ws.schild:jave-nativebin-linux-arm64", version.ref = "jave" }
+jave-nativebin-linux64 = { module = "ws.schild:jave-nativebin-linux64", version.ref = "jave" }
+jave-nativebin-osx64 = { module = "ws.schild:jave-nativebin-osx64", version.ref = "jave" }
+jave-nativebin-osxm1 = { module = "ws.schild:jave-nativebin-osxm1", version.ref = "jave" }
+jave-nativebin-win-arm64 = { module = "ws.schild:jave-nativebin-win-arm64", version.ref = "jave" }
+jave-nativebin-win64 = { module = "ws.schild:jave-nativebin-win64", version.ref = "jave" }
 jetbrains-compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "multiplatform" }
 jetbrains-compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "material3" }
 jetbrains-compose-preview = { module = "org.jetbrains.compose.ui:ui-tooling-preview", version.ref = "multiplatform" }
@@ -193,7 +200,6 @@ squareup-leakcanary-core = { module = "com.squareup.leakcanary:leakcanary-androi
 squareup-leakcanary-plumber = { module = "com.squareup.leakcanary:plumber-android", version.ref = "leakcanary" }
 squareup-leakcanary-watcher = { module = "com.squareup.leakcanary:leakcanary-object-watcher-android", version.ref = "leakcanary" }
 squareup-okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
-squareup-okhttp-brotli = { module = "com.squareup.okhttp3:okhttp-brotli", version.ref = "okhttp" }
 touchlab-kermit = { module = "co.touchlab:kermit", version.ref = "kermit" }
 vlcj = { module = "uk.co.caprica:vlcj", version.ref = "vlcj" }
 zacsweers-autoservice-compiler = { module = "dev.zacsweers.autoservice:auto-service-ksp", version.ref = "autoservice-zacsweers" }

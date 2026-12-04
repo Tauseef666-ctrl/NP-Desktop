@@ -100,6 +100,7 @@ jobs:
             --format JSON
             --out dependency-check-report
             --failOnCVSS 7
+            --suppression security/dependency-check-suppressions.xml
             # Dependency-Check 13 rejects an empty NVD API key, so use the project's NVD 2.0
             # datafeed mirror. It needs no key and is rebuilt from the NVD every day.
             --nvdDatafeed "https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz"
