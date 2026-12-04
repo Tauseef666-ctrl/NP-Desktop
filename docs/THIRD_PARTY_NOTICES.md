@@ -22,7 +22,7 @@ authoritative list; `./gradlew :desktopApp:dependencies` prints it.
 
 ## Flatpak
 
-The Flatpak bundle uses the `org.freedesktop.Platform` 24.08 runtime, which is distributed by the
+The Flatpak bundle uses the `org.freedesktop.Platform` 26.08 runtime, which is distributed by the
 Flatpak project under the licences of its component projects. The runtime is not embedded in the
 `.flatpak` file; Flatpak installs it separately.
 

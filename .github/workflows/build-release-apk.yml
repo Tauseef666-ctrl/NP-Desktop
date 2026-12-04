@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build and release (e.g. v0.25.5). APK is attached to this release.'
+        description: 'Tag to build and release (e.g. v0.26.0). APK is attached to this release.'
         required: true
-        default: 'v0.25.5'
+        default: 'v0.26.0'
 
 permissions:
   contents: write

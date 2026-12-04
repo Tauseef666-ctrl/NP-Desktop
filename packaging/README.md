@@ -32,7 +32,7 @@ Release builds must always pass `-PvlcPrefix`.
 
 ## Linux: Flatpak
 
-Requirements: `flatpak`. The `org.freedesktop.Platform//24.08` runtime is required to install
+Requirements: `flatpak`. The `org.freedesktop.Platform//26.08` runtime is required to install
 and smoke-test the bundle, but not to export it. The app image must already contain the JRE and
 libVLC.
 

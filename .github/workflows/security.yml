@@ -103,13 +103,18 @@ jobs:
             --out dependency-check-report
             --failOnCVSS 7
           )
-          if [ -n "$NVD_API_KEY" ]; then
+          if [ -n "${NVD_API_KEY:-}" ]; then
             args+=(--nvdApiKey "$NVD_API_KEY")
+          else
+            # An empty NVD_API_KEY still counts as a configured key and the CLI rejects it;
+            # remove the variable so the public feed is used.
+            unset NVD_API_KEY
           fi
           mkdir -p dependency-check-report
           /tmp/dependency-check/bin/dependency-check.sh "${args[@]}"
 
       - name: Run Trivy on the packaged libraries
+        if: always()
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs

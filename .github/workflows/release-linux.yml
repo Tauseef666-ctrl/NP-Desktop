@@ -164,7 +164,7 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//24.08
+            org.freedesktop.Platform//26.08
 
       - name: Smoke test the Flatpak bundle
         shell: bash

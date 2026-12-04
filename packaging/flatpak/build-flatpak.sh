@@ -26,8 +26,8 @@ OUT=${3:-build/flatpak}
 APP_ID=io.github.tauseef666_ctrl.NP_Desktop
 BRANCH=stable
 ARCH=x86_64
-RUNTIME=org.freedesktop.Platform/x86_64/24.08
-SDK=org.freedesktop.Sdk/x86_64/24.08
+RUNTIME=org.freedesktop.Platform/x86_64/26.08
+SDK=org.freedesktop.Sdk/x86_64/26.08
 REPO="$OUT/repo"
 STAGE="$OUT/app"
 
