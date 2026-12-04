@@ -28,7 +28,6 @@ import okhttp3.Gzip;
 import okhttp3.OkHttpClient;
 import okhttp3.RequestBody;
 import okhttp3.ResponseBody;
-import okhttp3.brotli.Brotli;
 
 public final class DownloaderImpl extends Downloader {
     public static final String USER_AGENT =
@@ -47,9 +46,7 @@ public final class DownloaderImpl extends Downloader {
                 .readTimeout(30, TimeUnit.SECONDS)
 //                .cache(new Cache(new File(context.getExternalCacheDir(), "okhttp"),
 //                        16 * 1024 * 1024))
-                .addInterceptor(new CompressionInterceptor(
-                        Brotli.INSTANCE,
-                        Gzip.INSTANCE))
+                .addInterceptor(new CompressionInterceptor(Gzip.INSTANCE))
                 .build();
         this.mCookies = new HashMap<>();
     }
