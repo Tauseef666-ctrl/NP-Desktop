@@ -41,18 +41,21 @@ command -v flatpak >/dev/null 2>&1 || fail "flatpak is not installed"
 [ -x "$APP_IMAGE/bin/NP-Desktop" ] || fail "app image has no bin/NP-Desktop"
 
 rm -rf "$OUT"
-mkdir -p "$STAGE/files" "$STAGE/bin" \
+mkdir -p "$STAGE/files" \
     "$STAGE/export/share/applications" \
     "$STAGE/export/share/metainfo" \
     "$STAGE/export/share/icons/hicolor/256x256/apps"
 
 cp -a "$APP_IMAGE/." "$STAGE/files/"
 
-cat > "$STAGE/bin/np-desktop" <<'EOF'
+# /app/bin is backed by files/bin in a Flatpak; the wrapper keeps the exported command name
+# stable even if jpackage changes the executable name.
+mkdir -p "$STAGE/files/bin"
+cat > "$STAGE/files/bin/np-desktop" <<'EOF'
 #!/bin/sh
 exec /app/files/bin/NP-Desktop "$@"
 EOF
-chmod +x "$STAGE/bin/np-desktop"
+chmod +x "$STAGE/files/bin/np-desktop"
 
 cp desktopApp/src/main/resources/app-icon.png \
     "$STAGE/export/share/icons/hicolor/256x256/apps/$APP_ID.png"

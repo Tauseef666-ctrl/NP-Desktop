@@ -132,7 +132,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work ubuntu:24.04 bash -c '
             set -e
             apt-get update >/dev/null
-            apt-get install -y --no-install-recommends openjdk-21-jre-headless ffmpeg >/dev/null
+            apt-get install -y --no-install-recommends openjdk-21-jdk-headless ffmpeg >/dev/null
             packaging/linux/smoke-test-vlc.sh "${{ steps.locate.outputs.APP_DIR }}"
           '
 

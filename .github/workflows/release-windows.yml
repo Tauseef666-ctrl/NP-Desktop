@@ -155,7 +155,7 @@ jobs:
             tarball, the Flatpak bundle and its CycloneDX SBOM.
 
             ```bash
-            sha256sum -c checksums-linux-sha256.txt   # Linux
+            sha256sum -c --ignore-missing checksums-linux-sha256.txt   # Linux
             ```
             ```powershell
             (Get-FileHash .\*.msi -Algorithm SHA256).Hash   # Windows
