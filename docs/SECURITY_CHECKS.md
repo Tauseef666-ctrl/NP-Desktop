@@ -24,6 +24,7 @@ gitleaks detect --source . --config .gitleaks.toml --redact --verbose
 
 # Dependency check against a local app image
 ./gradlew :desktopApp:createReleaseDistributable
+mkdir -p dependency-check-report
 dependency-check.sh \
   --project "NP Desktop" \
   --scan desktopApp/build/compose/binaries/main-release/app/*/lib/app \

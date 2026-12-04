@@ -106,6 +106,7 @@ jobs:
           if [ -n "$NVD_API_KEY" ]; then
             args+=(--nvdApiKey "$NVD_API_KEY")
           fi
+          mkdir -p dependency-check-report
           /tmp/dependency-check/bin/dependency-check.sh "${args[@]}"
 
       - name: Run Trivy on the packaged libraries
