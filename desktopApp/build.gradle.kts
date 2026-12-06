@@ -56,6 +56,18 @@ compose.desktop {
     application {
         mainClass = "net.newpipe.app.MainKt"
 
+        // Skiko picks a software renderer on some Wayland/Hyprland sessions, which makes
+        // scrolling and the video surface visibly sluggish. Pin the OpenGL backend on Linux
+        // and keep the G1 collector's pauses short for the 60 fps interface.
+        val isLinux = System.getProperty("os.name").orEmpty().lowercase().contains("linux")
+        if (isLinux) {
+            jvmArgs += "-Dskiko.renderApi=OPENGL"
+        }
+        jvmArgs += listOf(
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=50"
+        )
+
         buildTypes.release.proguard {
             configurationFiles.from(project.file("proguard-rules.pro"))
         }

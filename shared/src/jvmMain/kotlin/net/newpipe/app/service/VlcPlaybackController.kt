@@ -216,13 +216,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
     private var everProgressedMs = 0L
 
     /**
-     * Whether the current playback was recognised as a media without a video track, so the
-     * interface shows the audio-only panel instead of an empty video surface; only touched
-     * from the ticker coroutine.
-     */
-    private var audioOnlyMediaLogged = false
-
-    /**
      * Whether the watchdog already self-reported the current frameless period; reset when a
      * new frame arrives or a new playback starts, so every hang is reported exactly once.
      */
@@ -490,7 +483,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
-        audioOnlyMediaLogged = false
         stuckChains = 0
         watchdogHeartbeatLogged = false
         Logger.i(messageString = "Starting playback of '${request.title}'")
@@ -512,7 +504,8 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
             serviceId = request.serviceId,
             webUrl = request.webUrl,
             qualityLabel = request.qualityLabel,
-            live = request.live
+            live = request.live,
+            audioOnlyMedia = !request.videoExpected
         )
 
         // All calls into libVLC are queued on the player, because calling back into libVLC from
@@ -569,6 +562,12 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                 // The audio slave carries the same position: its relay track serves the same
                 // content timeline, so both streams start aligned.
                 val audioUrl = withSabrStart(request.audioUrl, request.startPositionMs)
+                if (System.getenv("NEWPIPE_VLC_VERBOSE") != null) {
+                    Logger.i(
+                        messageString = "Opened video=$mediaUrl audio=${audioUrl ?: "none"} " +
+                            "quality=${request.qualityLabel ?: "?"}"
+                    )
+                }
                 if (audioUrl != null &&
                     !player.media().addSlave(MediaSlaveType.AUDIO, audioUrl, true)
                 ) {
@@ -604,7 +603,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
-        audioOnlyMediaLogged = false
         // The last frame stays on screen: the retry re-opens the same media, and clearing the
         // frame here would only flash black while the new attempt loads. The watchdog's frame
         // identity compare is unaffected - a new attempt's frames are new instances.
@@ -718,7 +716,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
-        audioOnlyMediaLogged = false
         _state.update { it.copy(loading = true, error = null) }
         player.submit {
             try {
@@ -781,7 +778,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
-        audioOnlyMediaLogged = false
         if (isSabrMedia(request.videoUrl)) {
             val fallbackUrl = request.fallbackVideoUrl
             if (!fallbackUrl.isNullOrEmpty() && fallbackUrl != request.videoUrl) {
@@ -981,7 +977,14 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         VlcNativeLocator.locate()
         // The locator points VLC at the plugin tree through VLC_PLUGIN_PATH. The old
         // --plugin-path argument was removed from libVLC 3.0.24 and only produces warnings.
-        MediaPlayerFactory(*LIBRARY_ARGUMENTS)
+        // NEWPIPE_VLC_VERBOSE is a development switch: it makes libVLC log why a stream
+        // failed to open, which is invisible at the default verbosity.
+        val arguments = if (System.getenv("NEWPIPE_VLC_VERBOSE") != null) {
+            LIBRARY_ARGUMENTS + "--verbose=2"
+        } else {
+            LIBRARY_ARGUMENTS
+        }
+        MediaPlayerFactory(*arguments)
     } catch (exception: Throwable) {
         Logger.e(messageString = "libVLC could not be initialised", throwable = exception)
         null
@@ -1244,16 +1247,10 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                             lastFrameAt = nowMs
                             watchdogHeartbeatLogged = false
                         }
-                        // A running playback that has never shown a video frame gets a gentle
-                        // verdict after a short grace: the media most likely has no video
-                        // track, and the interface switches to the audio-only panel.
-                        if (stateNow.playing && !stateNow.loading && !audioOnlyMediaLogged &&
-                            lastWatchdogFrame == null &&
-                            nowMs - playbackStartedAt > NO_VIDEO_DETECT_MS
-                        ) {
-                            audioOnlyMediaLogged = true
-                            _state.update { it.copy(audioOnlyMedia = true) }
-                        }
+                        // A video request keeps its video surface until a frame arrives: a
+                        // slow first frame is not an audio-only media. Downloaded songs say so
+                        // up front through `PlaybackRequest.videoExpected`, which sets the
+                        // audio-only panel at playback start.
                         val walled = isSabrMedia(request.videoUrl) &&
                             SabrMediaServer.isTrackWalled(request.videoUrl)
                         val window = when {
@@ -1324,13 +1321,16 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         /**
          * The arguments libVLC is started with.
          *
-         * `network-caching` is cut from the 5s default to 1.2s so the first frame appears much
-         * earlier. Hardware accelerated decoding stays off on purpose: the frames are delivered
-         * on CPU buffers for Compose rendering, and forcing GPU decode through that pipeline
-         * can end in a black picture depending on the driver.
+         * The network cache is kept modest so the first frame appears quickly, but large
+         * enough to ride out a slow CDN response. Hardware decoding is deliberately left at
+         * libVLC's software default: the player hands decoded frames to Compose through CPU
+         * callbacks, and GPU-decoded surfaces can arrive empty on some drivers (a black
+         * picture). Reliability beats the extra CPU headroom here.
          */
         private val LIBRARY_ARGUMENTS = arrayOf(
-            "--network-caching=1200",
+            "--network-caching=2000",
+            "--live-caching=2000",
+            "--http-reconnect",
             "--no-video-title-show",
             "--no-media-library",
             "--no-stats"
@@ -1390,12 +1390,6 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         private const val TEARDOWN_SETTLE_POLL_MS = 10L
 
         /**
-         * How long a running playback may go without a first video frame before it is treated
-         * as a media without a video track and the interface switches to the audio-only panel.
-         */
-        private const val NO_VIDEO_DETECT_MS = 3_000L
-
-        /**
          * A position this close to the known duration is the real end of the media, not a
          * stream generation wall.
          */
@@ -1409,26 +1403,24 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
 
         /**
          * How long a playback may produce neither a frame nor progress before the watchdog
-         * declares it stuck. Generous, because a SABR start includes the extraction and the
-         * relay's pre-buffer before the first frame can appear.
+         * declares it stuck. Generous, because a slow YouTube CDN can take tens of seconds to
+         * deliver the first media bytes even after the stream urls were extracted.
          */
-        private const val STUCK_WATCHDOG_MS = 25_000L
+        private const val STUCK_WATCHDOG_MS = 60_000L
 
         /**
-         * The watchdog window for any SABR playback: shorter than the general window, because
-         * a SABR start needs no extraction (the details are loaded before the player starts)
-         * — only session creation, the first media round and the pre-buffer, normally a few
-         * seconds. The relay's own wall signal lands only after its internal retry budget,
-         * so the first attempt of a video cannot use the fast walled window.
+         * The watchdog window for any SABR playback: the relay has to create a fresh session
+         * and pre-buffer the first media round, which can take longer than the old 12 seconds
+         * on a slow network. A false retry resets that wait and makes the player look broken.
          */
-        private const val STUCK_SABR_WATCHDOG_MS = 12_000L
+        private const val STUCK_SABR_WATCHDOG_MS = 40_000L
 
         /**
          * The watchdog window for a SABR playback whose route the relay already knows is
          * walled (its last connection ended without a single media byte): the failure is
          * certain, so the muxed fallback is switched to quickly.
          */
-        private const val STUCK_WALLED_WINDOW_MS = 6_000L
+        private const val STUCK_WALLED_WINDOW_MS = 10_000L
 
         /**
          * How many watchdog force-reconnects a stuck SABR playback gets before it fails

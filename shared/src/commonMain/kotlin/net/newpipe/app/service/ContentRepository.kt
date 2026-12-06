@@ -83,6 +83,16 @@ interface ContentRepository {
     suspend fun streamDetails(serviceId: Int, url: String): StreamDetails
 
     /**
+     * Loads a richer quality ladder for a stream whose first extraction only returned low
+     * resolutions. The upgrade runs after the first details are on screen, so a slow
+     * secondary YouTube client never delays the start of the playback.
+     *
+     * @return the richer details, or `null` when the current ladder is already complete or
+     * no richer ladder is available
+     */
+    suspend fun upgradedStreamDetails(serviceId: Int, url: String): StreamDetails? = null
+
+    /**
      * Loads the metadata and the most recent uploads of a channel.
      */
     suspend fun channel(serviceId: Int, url: String): ChannelDetails

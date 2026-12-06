@@ -22,4 +22,10 @@ actual class MediaDownloader actual constructor() {
         audioPath: String,
         outputName: String
     ): String? = null
+
+    actual suspend fun convertAudioToMp3(
+        sourcePath: String,
+        outputName: String,
+        thumbnailUrl: String?
+    ): String? = null
 }

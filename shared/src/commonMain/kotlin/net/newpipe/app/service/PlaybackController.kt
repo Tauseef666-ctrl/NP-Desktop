@@ -38,7 +38,13 @@ data class PlaybackRequest(
      */
     val fallbackVideoUrl: String? = null,
     val fallbackAudioUrl: String? = null,
-    val fallbackQualityLabel: String? = null
+    val fallbackQualityLabel: String? = null,
+    /**
+     * Whether the media is expected to contain a video track. A downloaded song is opened like
+     * any other file, but the player must not wait for a frame that will never arrive; the
+     * audio-only panel is shown right away instead.
+     */
+    val videoExpected: Boolean = true
 )
 
 /**

@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import net.newpipe.app.model.StreamDetails
 import net.newpipe.app.service.DownloadLocation
 import net.newpipe.app.service.DownloadManager
 import net.newpipe.app.service.DownloadRepository
+import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.MediaDownloader
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.ui.Radius
@@ -70,18 +72,52 @@ fun DownloadDialog(
     item: ContentItem,
     downloader: MediaDownloader,
     repository: DownloadRepository,
+    contentRepository: ContentRepository,
     onResult: (Result<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // The first extraction of some videos only carries the low muxed ladder. The dialog asks
+    // for the richer ladder in the background and keeps the already selected quality if the
+    // user has touched the list in the meantime.
+    var loadedDetails by remember(details.url) { mutableStateOf(details) }
+    LaunchedEffect(details.url) {
+        if (details.videoStreams.any { (it.height ?: 0) > 360 }) return@LaunchedEffect
+        // The stream screen may already have upgraded the cached ladder. Reading the cache
+        // first picks that up instantly and avoids a duplicate slow extraction.
+        val cached = try {
+            contentRepository.streamDetails(details.serviceId, details.url)
+        } catch (exception: Exception) {
+            null
+        }
+        if (cached != null && cached.videoStreams.size > details.videoStreams.size) {
+            loadedDetails = loadedDetails.copy(
+                videoStreams = cached.videoStreams,
+                audioStreams = cached.audioStreams
+            )
+            return@LaunchedEffect
+        }
+        val upgraded = try {
+            contentRepository.upgradedStreamDetails(details.serviceId, details.url)
+        } catch (exception: Exception) {
+            null
+        }
+        if (upgraded != null) {
+            loadedDetails = loadedDetails.copy(
+                videoStreams = upgraded.videoStreams,
+                audioStreams = upgraded.audioStreams
+            )
+        }
+    }
+
     // One video quality list: muxed streams already contain the audio, video only streams are
     // merged with the best audio file after the download, so every option is a single file
     // with sound. A muxed and an adaptive stream of the same quality appear as two entries,
     // because they differ in what they contain.
-    val videoStreams = details.videoStreams
+    val videoStreams = loadedDetails.videoStreams
         .distinctBy { it.quality to it.isVideoOnly }
         .sortedByDescending { it.height ?: it.bitrate }
 
-    val audioStreams = details.audioStreams
+    val audioStreams = loadedDetails.audioStreams
         .distinctBy { it.audioTrackName ?: it.quality }
         .sortedByDescending { it.bitrate }
 
@@ -96,6 +132,19 @@ fun DownloadDialog(
     var audioSelection by remember {
         mutableStateOf(audioStreams.firstOrNull())
     }
+    // A richer ladder may arrive while the dialog is open; keep the user's choice if they
+    // already picked a quality, otherwise move the default to the new best entry.
+    var videoTouched by remember { mutableStateOf(false) }
+    var audioTouched by remember { mutableStateOf(false) }
+    LaunchedEffect(videoStreams) {
+        if (!videoTouched) videoSelection = videoStreams.firstOrNull()
+    }
+    LaunchedEffect(audioStreams) {
+        if (!audioTouched) audioSelection = audioStreams.firstOrNull()
+    }
+    // Songs default to MP3 with embedded cover art; the original stream stays available for
+    // users who want the untouched codec.
+    var audioMp3 by remember { mutableStateOf(true) }
     // The container of a merged download: `null` lets the codecs choose, otherwise the user
     // picked mp4 or mkv explicitly.
     var mergeContainer by remember { mutableStateOf<String?>(null) }
@@ -184,9 +233,14 @@ fun DownloadDialog(
                                     },
                                     selectedKey = audioSelection?.url,
                                     onSelect = { selection ->
+                                        audioTouched = true
                                         audioSelection =
                                             audioStreams.firstOrNull { it.url == selection }
                                     }
+                                )
+                                AudioFormatChoice(
+                                    mp3 = audioMp3,
+                                    onSelect = { audioMp3 = it }
                                 )
                             }
                         }
@@ -203,6 +257,7 @@ fun DownloadDialog(
                                 },
                                 selectedKey = videoSelection?.url,
                                 onSelect = { selection ->
+                                    videoTouched = true
                                     videoSelection =
                                         videoStreams.firstOrNull { it.url == selection }
                                 }
@@ -271,15 +326,25 @@ fun DownloadDialog(
 
                     val start: (() -> Unit)? = when {
                         audioOnly || !supportsVideo -> audioSelection?.let { stream ->
-                            { downloadAudioOnly(stream, item, downloader, repository, onResult) }
+                            {
+                                downloadAudioOnly(
+                                    stream = stream,
+                                    item = item,
+                                    downloader = downloader,
+                                    repository = repository,
+                                    audioMp3 = audioMp3,
+                                    onResult = onResult
+                                )
+                            }
                         }
 
                         else -> videoSelection?.let { video ->
                             {
-                                // The best audio track is merged into the video; a muxed
-                                // stream already contains its own audio
+                                // Prefer an audio track that stays in the video's native
+                                // container (AAC for MP4, Opus for WebM); fall back to the
+                                // highest bitrate, which the merge puts into MKV.
                                 val audio = if (video.isVideoOnly && supportsAudio) {
-                                    audioStreams.maxByOrNull { it.bitrate }
+                                    bestAudioFor(video, audioStreams)
                                 } else {
                                     null
                                 }
@@ -508,18 +573,78 @@ private fun downloadAudioOnly(
     item: ContentItem,
     downloader: MediaDownloader,
     repository: DownloadRepository,
+    audioMp3: Boolean,
     onResult: (Result<String>) -> Unit
 ) {
     DownloadManager.start(
         item = item,
         title = item.title,
-        label = "${audioLabel(stream)} \u00B7 ${DownloadManager.audioContainerFor(stream)}",
+        label = if (audioMp3) {
+            "MP3 \u00B7 192 kbps \u00B7 cover art"
+        } else {
+            "${audioLabel(stream)} \u00B7 ${DownloadManager.audioContainerFor(stream)}"
+        },
         stream = null,
         audio = stream,
         downloader = downloader,
         repository = repository,
+        audioMp3 = audioMp3,
         onResult = onResult
     )
+}
+
+/**
+ * Picks the audio track that keeps the merged file in the video's native container. An MP4
+ * video with AAC audio stays MP4; a WebM video with Opus stays WebM. When no native pair
+ * exists, the highest bitrate is used and the merge falls back to MKV.
+ */
+private fun bestAudioFor(video: MediaStream, audioStreams: List<MediaStream>): MediaStream? {
+    val native = audioStreams.filter {
+        DownloadManager.mergedContainerFor(video, it) != "mkv"
+    }
+    return (native.ifEmpty { audioStreams }).maxByOrNull { it.bitrate }
+}
+
+/**
+ * The format of an audio-only download: MP3 with embedded cover art, or the original codec.
+ */
+@Composable
+private fun AudioFormatChoice(
+    mp3: Boolean,
+    onSelect: (Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier.padding(top = Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Text(
+            text = "Download format",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            TypeChip(
+                label = "MP3 + cover",
+                selected = mp3,
+                onClick = { onSelect(true) }
+            )
+            TypeChip(
+                label = "Original",
+                selected = !mp3,
+                onClick = { onSelect(false) }
+            )
+        }
+        Text(
+            text = if (mp3) {
+                "Converts the song to a 192 kbps MP3 and embeds the video thumbnail as cover art."
+            } else {
+                "Keeps the original audio codec (M4A or WebM) without conversion."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 private val DOWNLOAD_SHAPE: Shape = RoundedCornerShape(Radius.xl)

@@ -48,5 +48,7 @@ data class DownloadedVideo(
     val quality: String,
     val formatId: String,
     val audioFilePath: String? = null,
+    /** True for a song/audio-only download; the player shows the audio panel right away. */
+    val audioOnly: Boolean = false,
     val downloadedAt: Long
 )

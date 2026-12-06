@@ -99,6 +99,14 @@ class ExtractorContentRepository(
      * user interface, so sharing them across callers is safe.
      */
     private val streamCache = ResultsCache<CacheKey, StreamDetails>(ttlMillis = 10 * 60_000L)
+
+    /**
+     * Shares a running MWEB quality upgrade between callers: the stream screen starts one in
+     * the background and the download dialog may ask for the same video while it is still
+     * running. The second caller joins the first extraction instead of paying for a duplicate
+     * 10-30 second request.
+     */
+    private val upgradesInFlight = ConcurrentHashMap<CacheKey, CompletableDeferred<StreamDetails?>>()
     private val channelCache = ResultsCache<CacheKey, ChannelDetails>(ttlMillis = 10 * 60_000L)
     private val playlistCache = ResultsCache<CacheKey, PlaylistDetails>(ttlMillis = 10 * 60_000L)
     private val kioskCache = ResultsCache<CacheKey, List<ContentItem>>(ttlMillis = 10 * 60_000L)
@@ -291,17 +299,72 @@ class ExtractorContentRepository(
                 throw exception
             }
         }
-        return offerKidsSabrLadder(serviceId, url, details)
+        return details
     }
 
     /**
-     * A "made for kids" video sometimes opens through the default visionOS client but only
-     * with its single low-resolution muxed fallback stream — YouTube serves the full quality
-     * ladder exclusively to the MWEB player client. When the plain extraction of a YouTube
-     * video came back without a single stream above 360p, the MWEB ladder is offered instead
-     * when it turns out richer. Any other video keeps its plain extraction untouched.
+     * Re-offers a low-resolution YouTube extraction through the MWEB client in the background.
+     *
+     * The plain extraction of a "made for kids" video often carries only the low muxed
+     * fallback. Asking the second client takes another 10-30 seconds, so it must never block
+     * the first playback: the caller shows the low ladder immediately and swaps in this richer
+     * one when it arrives.
      */
-    private fun offerKidsSabrLadder(
+    override suspend fun upgradedStreamDetails(serviceId: Int, url: String): StreamDetails? =
+        withContext(Dispatchers.IO) {
+            val key = CacheKey(serviceId, url)
+            val current = streamCache.getOrNull(key) ?: return@withContext null
+            val isYouTubeWatch = url.contains("youtube.com/watch?v=") || url.contains("youtu.be/")
+            if (!isYouTubeWatch) return@withContext null
+            if (current.videoStreams.any { (it.height ?: 0) > 360 }) return@withContext null
+
+            val mine = CompletableDeferred<StreamDetails?>()
+            if (upgradesInFlight.putIfAbsent(key, mine) != null) {
+                val pending = upgradesInFlight[key]
+                if (pending != null) return@withContext pending.await()
+                // The owner finished between the two reads; serve what it stored, if anything.
+                return@withContext streamCache.getOrNull(key)?.takeIf { details ->
+                    details.videoStreams.any { (it.height ?: 0) > 360 }
+                }
+            }
+            try {
+                val richer = try {
+                    offerProgressiveKidsLadder(serviceId, url, current)
+                } catch (exception: Exception) {
+                    Logger.w(
+                        messageString = "The background quality upgrade failed",
+                        throwable = exception
+                    )
+                    null
+                }
+                val result = if (
+                    richer == null || richer.videoStreams.size <= current.videoStreams.size
+                ) {
+                    null
+                } else {
+                    streamCache.put(key, richer)
+                    richer
+                }
+                mine.complete(result)
+                result
+            } catch (throwable: Throwable) {
+                mine.complete(null)
+                throw throwable
+            } finally {
+                upgradesInFlight.remove(key, mine)
+            }
+        }
+
+    /**
+     * A "made for kids" video sometimes opens through the default visionOS client but only
+     * with its single low-resolution muxed fallback stream. YouTube serves the full quality
+     * ladder to its mobile clients only, so when the plain extraction of a YouTube video came
+     * back without a single stream above 360p, the progressive iOS producer ladder is fetched
+     * and merged in. The MWEB/SABR ladder is kept as a second fallback, because its media
+     * generations are walled on some videos while the iOS producer still serves direct URLs.
+     * Any other video keeps its plain extraction untouched.
+     */
+    private fun offerProgressiveKidsLadder(
         serviceId: Int,
         url: String,
         details: StreamDetails
@@ -313,6 +376,8 @@ class ExtractorContentRepository(
         if (details.videoStreams.any { (it.height ?: 0) > 360 }) {
             return details
         }
+        offerIosProducerLadder(details, url)?.let { return it }
+
         val richer = try {
             extractWithMwebClient(serviceId, url)
         } catch (failure: Exception) {
@@ -334,6 +399,51 @@ class ExtractorContentRepository(
             .filter { muxed -> !muxed.isVideoOnly }
             .filter { muxed -> richer.videoStreams.none { it.formatId == muxed.formatId } }
         return richer.copy(videoStreams = merged)
+    }
+
+    /**
+     * Merges the direct progressive ladder of the iOS producer client into [details].
+     *
+     * The producer client answers made-for-kids videos with ordinary video-only and audio-only
+     * URLs, so the merged ladder plays through libVLC without the SABR relay. SABR stream
+     * entries are dropped from the merge: they carry no playable URL for this client's route
+     * and would only add qualities that bounce off the attestation wall. Returns null when the
+     * client offers no video above 360p.
+     */
+    private fun offerIosProducerLadder(
+        details: StreamDetails,
+        url: String
+    ): StreamDetails? {
+        val videoId = videoIdOfUrl(url) ?: return null
+        val streams = try {
+            IosProducerClient.fetchStreams(videoId, NewPipe.getPreferredLocalization())
+        } catch (failure: Exception) {
+            Logger.w(
+                messageString = "The iOS producer ladder did not open the video",
+                throwable = failure
+            )
+            return null
+        }
+        val directVideos = streams.filter { it.isVideoOnly && (it.height ?: 0) > 360 }
+        if (directVideos.isEmpty()) {
+            return null
+        }
+        val directAudios = streams.filter { it.height == null && !it.isVideoOnly }
+        val directMuxed = streams.filter { it.height != null && !it.isVideoOnly }
+        // The direct formats come first: the quality menu de-duplicates by label, so a direct
+        // 720p entry must shadow the low muxed one with the same label. SABR relay entries are
+        // useless for this video, because the producer client answered without them.
+        val videos = (directVideos + directMuxed + details.videoStreams)
+            .filter { !it.isSabrRelay() }
+            .distinctBy { it.formatId to it.quality }
+        val audios = (directAudios + details.audioStreams)
+            .filter { !it.isSabrRelay() }
+            .distinctBy { it.formatId }
+        Logger.i(
+            messageString = "The iOS producer client offered " +
+                "${directVideos.size} direct video qualities"
+        )
+        return details.copy(videoStreams = videos, audioStreams = audios)
     }
 
     /**
@@ -1131,6 +1241,20 @@ internal class ResultsCache<K : Any, V : Any>(
     }
 
     /**
+     * Stores [value] for [key], replacing an older entry and evicting the least recently added
+     * one when the cache is full.
+     */
+    fun put(key: K, value: V) {
+        synchronized(entries) {
+            entries.remove(key)
+            entries[key] = Entry(value, System.currentTimeMillis())
+            while (entries.size > maxSize) {
+                entries.remove(entries.keys.first())
+            }
+        }
+    }
+
+    /**
      * Serves [key] from the cache, or fetches it once through [fetch] and stores the result.
      * Results that [storeIf] rejects are returned but not remembered, so a transient empty
      * response cannot shadow the real content for the cache lifetime.
@@ -1150,13 +1274,7 @@ internal class ResultsCache<K : Any, V : Any>(
         try {
             val value = fetch()
             if (storeIf(value)) {
-                synchronized(entries) {
-                    entries.remove(key)
-                    entries[key] = Entry(value, System.currentTimeMillis())
-                    while (entries.size > maxSize) {
-                        entries.remove(entries.keys.first())
-                    }
-                }
+                put(key, value)
             }
             pending.complete(value)
             return value
@@ -1379,6 +1497,10 @@ internal fun InfoItem.toContentItem(): ContentItem? {
 
     return item
 }
+
+/** Whether [this] stream is served by the local SABR relay instead of a direct url. */
+private fun MediaStream.isSabrRelay(): Boolean =
+    url.startsWith("http://127.0.0.1:") && url.contains("/sabr/")
 
 /**
  * Converts an extraction engine video stream into a [MediaStream].

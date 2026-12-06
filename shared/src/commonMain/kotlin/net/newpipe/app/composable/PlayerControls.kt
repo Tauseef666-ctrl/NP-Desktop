@@ -6,6 +6,7 @@
 package net.newpipe.app.composable
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,12 +36,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import net.newpipe.app.service.PlaybackController
+import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Spacing
 import net.newpipe.app.util.formatDuration
 import newpipe.shared.generated.resources.Res
@@ -95,12 +99,11 @@ fun PlayerControls(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
-                )
-            )
-            .padding(top = Spacing.md, start = Spacing.sm, end = Spacing.sm, bottom = Spacing.sm),
+            .padding(horizontal = Spacing.sm, vertical = Spacing.sm)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Glass.color(0.26f))
+            .border(1.dp, Glass.border, RoundedCornerShape(20.dp))
+            .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         // Live streams have no fixed duration; libVLC keeps reporting the size of the currently

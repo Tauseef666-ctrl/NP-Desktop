@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,9 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -50,8 +51,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -64,6 +68,8 @@ import net.newpipe.app.model.MediaStream
 import net.newpipe.app.service.PlaybackController
 import net.newpipe.app.service.PopupPlayer
 import net.newpipe.app.service.SleepTimer
+import net.newpipe.app.ui.Glass
+import net.newpipe.app.ui.GlassDropdownMenu
 import net.newpipe.app.ui.Motion
 import net.newpipe.app.ui.PlayerUiState
 import net.newpipe.app.ui.Radius
@@ -128,7 +134,8 @@ fun VideoPlayer(
     onNext: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
     audioOnly: Boolean = false,
-    isPopupWindow: Boolean = false
+    isPopupWindow: Boolean = false,
+    shape: Shape = RectangleShape
 ) {
     val state = controller.state.collectAsState()
     val popupState by PopupPlayer.state.collectAsState()
@@ -200,7 +207,11 @@ fun VideoPlayer(
     }
 
     Box(
-        modifier = modifier.playerCursor(hideCursor).background(Color.Black),
+        modifier = modifier
+            .playerCursor(hideCursor)
+            .clip(shape)
+            .background(Color.Black)
+            .border(1.dp, Glass.border, shape),
         contentAlignment = Alignment.Center
     ) {
         if (hasMedia) {
@@ -213,7 +224,8 @@ fun VideoPlayer(
                 if (audioOnly || audioOnlyMedia) {
                     AudioOnlyPanel(
                         title = popupTitle,
-                        heading = "Playing audio only"
+                        heading = "Playing audio only",
+                        thumbnailUrl = thumbnailUrl
                     )
                 } else {
                     VideoSurface(
@@ -403,8 +415,9 @@ fun VideoPlayer(
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(50)
+                    color = Glass.color(0.38f),
+                    shape = RoundedCornerShape(50),
+                    border = Glass.borderStroke()
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -531,32 +544,58 @@ private fun PopupPlaceholder(title: String, onReturn: () -> Unit) {
  * The stand-in for the video surface while the player runs in audio-only mode.
  */
 @Composable
-private fun AudioOnlyPanel(title: String, heading: String) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            painter = painterResource(Res.drawable.ic_headset),
-            contentDescription = null,
-            tint = PlayerForeground,
-            modifier = Modifier.size(56.dp)
-        )
-        Text(
-            text = heading,
-            color = PlayerForeground,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(top = Spacing.sm)
-        )
-        Text(
-            text = title,
-            color = PlayerForeground.copy(alpha = 0.72f),
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            modifier = Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.xs)
-        )
+private fun AudioOnlyPanel(title: String, heading: String, thumbnailUrl: String?) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (thumbnailUrl != null) {
+            AsyncImage(
+                model = thumbnailUrl,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.86f)
+                            )
+                        )
+                    )
+            )
+        }
+        Column(
+            modifier = Modifier
+                .padding(Spacing.lg)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Glass.color(0.32f))
+                .border(1.dp, Glass.border, RoundedCornerShape(24.dp))
+                .padding(horizontal = Spacing.xl, vertical = Spacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                painter = painterResource(Res.drawable.ic_headset),
+                contentDescription = null,
+                tint = PlayerForeground,
+                modifier = Modifier.size(56.dp)
+            )
+            Text(
+                text = heading,
+                color = PlayerForeground,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = Spacing.sm)
+            )
+            Text(
+                text = title,
+                color = PlayerForeground.copy(alpha = 0.72f),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                modifier = Modifier.padding(top = Spacing.xs)
+            )
+        }
     }
 }
 
@@ -587,11 +626,10 @@ private fun PlayerTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
-                )
-            )
+            .padding(horizontal = Spacing.sm, vertical = Spacing.sm)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Glass.color(0.26f))
+            .border(1.dp, Glass.border, RoundedCornerShape(18.dp))
             .pointerInput(Unit) {
                 // Presses on the top bar restart the idle timer directly. Pointer movement is
                 // handled by the surface handler of the video area, which filters the replayed
@@ -605,7 +643,7 @@ private fun PlayerTopBar(
                     }
                 }
             }
-            .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
+            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs, Alignment.End),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -664,12 +702,24 @@ private fun PlayerIconButton(
     contentDescription: String,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = contentDescription,
-            tint = PlayerForeground
-        )
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Glass.color(0.28f))
+            .border(1.dp, Glass.border, CircleShape)
+    ) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = contentDescription,
+                tint = PlayerForeground,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
@@ -684,7 +734,8 @@ private fun PlayerChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(percent = 50),
-        color = Color.Black.copy(alpha = 0.55f),
+        color = Glass.color(0.30f),
+        border = Glass.borderStroke(),
         contentColor = PlayerForeground
     ) {
         Text(
@@ -716,7 +767,7 @@ private fun SpeedMenu(
             onClick = { expanded = true }
         )
 
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
@@ -798,8 +849,11 @@ private fun SleepTimerMenu(
     if (open) {
         Dialog(onDismissRequest = { open = false }) {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(Radius.md)
+                color = Glass.color(0.96f),
+                shape = RoundedCornerShape(Radius.md),
+                border = Glass.borderStroke(),
+                tonalElevation = 0.dp,
+                shadowElevation = 24.dp
             ) {
                 Column(
                     modifier = Modifier
@@ -911,8 +965,9 @@ private fun StatsOverlay(controller: PlaybackController, modifier: Modifier = Mo
     val stats by controller.statistics.collectAsState()
 
     Surface(
-        color = Color.Black.copy(alpha = 0.62f),
+        color = Glass.color(0.55f),
         shape = RoundedCornerShape(Radius.md),
+        border = Glass.borderStroke(),
         modifier = modifier
             .padding(Spacing.md)
             .widthIn(max = 380.dp)
@@ -1007,7 +1062,7 @@ private fun QualityMenu(
             onClick = { expanded = true }
         )
 
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
@@ -1085,7 +1140,7 @@ private fun AudioMenu(
             onClick = { expanded = true }
         )
 
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {

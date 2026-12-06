@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -200,18 +202,38 @@ fun MiniPlayer(
                     onClick = { showQueue = true },
                     modifier = Modifier.size(36.dp)
                 ) {
-                    Icon(
-                        painter = painterResource(Res.drawable.ic_playlist_add),
-                        contentDescription = "Open play queue",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (queueCount.isNotEmpty()) {
-                        Text(
-                            text = "${queueCount.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 2.dp)
+                    // The count is a badge in the corner of the icon instead of a second child
+                    // of the button: two plain children of an IconButton are stacked on top of
+                    // each other, which drew the number over the playlist glyph.
+                    Box(modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_playlist_add),
+                            contentDescription = "Open play queue",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(20.dp)
                         )
+                        if (queueCount.isNotEmpty()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 4.dp, y = (-3).dp)
+                            ) {
+                                Text(
+                                    text = if (queueCount.size > 9) {
+                                        "9+"
+                                    } else {
+                                        queueCount.size.toString()
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

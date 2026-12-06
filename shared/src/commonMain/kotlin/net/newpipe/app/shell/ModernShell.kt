@@ -58,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import co.touchlab.kermit.Logger
@@ -130,6 +129,7 @@ private val shellSections = listOf(
         label = "Discover",
         entries = listOf(
             ShellEntry(Destination.Home, "Home", Res.drawable.ic_home),
+            ShellEntry(Destination.Search, "Search", Res.drawable.ic_search),
             ShellEntry(
                 Destination.Feed("Trending", "Trending"),
                 "Trending",
@@ -202,15 +202,12 @@ fun ModernShell(
     contentRepository: ContentRepository = koinInject(),
     downloader: MediaDownloader = koinInject(),
     downloadRepository: DownloadRepository = koinInject(),
-    notificationRepository: UploadNotificationRepository = koinInject(),
     notificationService: UploadNotificationService = koinInject(),
     content: @Composable () -> Unit
 ) {
     LaunchedEffect(Unit) {
         notificationService.start()
     }
-    val unreadNotifications by notificationRepository.notifications.collectAsState()
-    val unreadNotificationCount = unreadNotifications.count { !it.read }
 
     val edgeInteraction = remember { MutableInteractionSource() }
     val edgeHovered by edgeInteraction.collectIsHoveredAsState()
@@ -370,6 +367,7 @@ fun ModernShell(
                     ),
                     downloader = downloader,
                     repository = downloadRepository,
+                    contentRepository = contentRepository,
                     onResult = { result ->
                         result.fold(
                             onSuccess = { path ->
@@ -403,71 +401,6 @@ fun ModernShell(
                     )
                 }
             } else {
-                // Small, transparent shortcuts in the top right corner of every screen: the
-                // notification centre with its unread badge and the search.
-                if (!immersive) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = Spacing.xs, end = Spacing.xs),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { onNavigate(Destination.Notifications) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Box {
-                                Icon(
-                                    painter = painterResource(Res.drawable.ic_notifications),
-                                    contentDescription = if (unreadNotificationCount > 0) {
-                                        "$unreadNotificationCount unread uploads"
-                                    } else {
-                                        "Notifications"
-                                    },
-                                    tint = if (unreadNotificationCount > 0) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                if (unreadNotificationCount > 0) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(12.dp)
-                                    ) {
-                                        Text(
-                                            text = if (unreadNotificationCount > 9) {
-                                                "9+"
-                                            } else {
-                                                unreadNotificationCount.toString()
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { onNavigate(Destination.Search) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(Res.drawable.ic_search),
-                                contentDescription = "Search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
                 if (collapsedRail && !revealed) {
                     NavigationRail(
                         currentDestination = currentDestination,

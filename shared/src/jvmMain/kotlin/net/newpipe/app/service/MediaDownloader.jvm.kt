@@ -178,6 +178,116 @@ actual class MediaDownloader actual constructor() {
         }.getOrNull()
     }
 
+    /**
+     * Converts a downloaded audio file into MP3 with an embedded cover image.
+     *
+     * YouTube serves songs as Opus/WebM or AAC/M4A. The bundled ffmpeg contains libmp3lame, so
+     * the file is decoded and re-encoded to a 192 kbps MP3; the thumbnail is attached as an
+     * ID3v2 front cover, which most desktop and mobile players display.
+     */
+    actual suspend fun convertAudioToMp3(
+        sourcePath: String,
+        outputName: String,
+        thumbnailUrl: String?
+    ): String? = withContext(Dispatchers.IO) {
+        val directory = File(DownloadLocation.resolve())
+        if (!directory.exists() && !directory.mkdirs()) {
+            return@withContext null
+        }
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            return@withContext null
+        }
+        val target = uniqueFile(directory, sanitize(outputName))
+        val cover = thumbnailUrl?.let { downloadCover(it, directory) }
+        try {
+            val command = mutableListOf(
+                DefaultFFMPEGLocator().getExecutablePath(),
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-i", source.absolutePath
+            )
+            if (cover != null) {
+                command += listOf("-i", cover.absolutePath)
+                command += listOf(
+                    "-map", "0:a:0",
+                    "-map", "1:v:0",
+                    "-c:v", "mjpeg",
+                    "-id3v2_version", "3",
+                    "-metadata:s:v", "title=Album cover",
+                    "-metadata:s:v", "comment=Cover (front)"
+                )
+            } else {
+                command += listOf("-map", "0:a:0")
+            }
+            command += listOf(
+                "-c:a", "libmp3lame",
+                "-b:a", "192k",
+                "-metadata", "title=${target.nameWithoutExtension}",
+                target.absolutePath
+            )
+
+            Logger.i(messageString = "Converting ${source.name} to ${target.name}")
+            val process = ProcessBuilder(command).redirectErrorStream(true).start()
+            // Drain the pipe before waiting: a full stderr buffer would block ffmpeg.
+            val output = process.inputStream.bufferedReader().readText()
+            val exited = process.waitFor(300, TimeUnit.SECONDS)
+            if (!exited) {
+                process.destroyForcibly()
+                target.delete()
+                Logger.w(messageString = "The MP3 conversion did not finish in time")
+                return@withContext null
+            }
+            if (process.exitValue() != 0 || !target.exists() || target.length() == 0L) {
+                Logger.w(
+                    messageString = "The MP3 conversion failed with exit " +
+                        "${process.exitValue()}: $output"
+                )
+                target.delete()
+                return@withContext null
+            }
+
+            // The intermediate download is no longer needed once the MP3 exists.
+            source.delete()
+            Logger.i(messageString = "Converted to MP3: ${target.absolutePath}")
+            target.absolutePath
+        } catch (exception: Exception) {
+            target.delete()
+            Logger.w(messageString = "The MP3 conversion failed", throwable = exception)
+            null
+        } finally {
+            cover?.delete()
+        }
+    }
+
+    /**
+     * Downloads the cover image into a temporary file next to the target, so ffmpeg can embed
+     * it. A failed cover download is not fatal: the song is converted without artwork.
+     */
+    private fun downloadCover(url: String, directory: File): File? = runCatching {
+        val cover = File.createTempFile("np-cover-", ".jpg", directory)
+        val connection = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            setRequestProperty("Referer", "https://www.youtube.com/")
+        }
+        try {
+            connection.inputStream.use { input ->
+                cover.outputStream().buffered().use { output -> input.copyTo(output) }
+            }
+        } finally {
+            connection.disconnect()
+        }
+        if (cover.length() > 0L) cover else {
+            cover.delete()
+            null
+        }
+    }.getOrNull()
+
     private companion object {
         private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
         private const val REPORT_INTERVAL_MS = 250L

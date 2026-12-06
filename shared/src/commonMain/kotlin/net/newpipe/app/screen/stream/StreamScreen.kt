@@ -497,6 +497,7 @@ fun StreamScreen(
                     item = openDetails.toContentItem(),
                     downloader = downloader,
                     repository = downloads,
+                    contentRepository = contentRepository,
                     onResult = { result ->
                         result.fold(
                             onSuccess = { path ->
@@ -591,10 +592,12 @@ private fun playStream(
     )
 
     if (selectedVideoUrl == null) return
+    val selectedVideo = details.videoStreams.firstOrNull { it.url == selectedVideoUrl }
 
-    // A live HLS manifest carries its own audio track; attaching the separate audio stream
-    // breaks the muxed playback.
-    val playbackAudioUrl = if (details.liveNow) null else selectedAudioUrl
+    // A live HLS manifest and a muxed progressive stream carry their own audio track; attaching
+    // the separate audio stream breaks the playback.
+    val playbackAudioUrl =
+        if (details.liveNow || selectedVideo?.isVideoOnly != true) null else selectedAudioUrl
 
     // The player's emergency fallback: the richest muxed stream of the plain extraction, which
     // plays from its own direct url without the SABR relay. When the chosen route delivers no
@@ -613,10 +616,8 @@ private fun playStream(
             startPositionMs = startPositionMs,
             serviceId = details.serviceId,
             webUrl = details.url,
-            qualityLabel = details.videoStreams
-                .firstOrNull { it.url == selectedVideoUrl }?.quality,
-            fps = details.videoStreams
-                .firstOrNull { it.url == selectedVideoUrl }?.fps,
+            qualityLabel = selectedVideo?.quality,
+            fps = selectedVideo?.fps,
             live = details.liveNow,
             fallbackVideoUrl = fallbackStream?.url,
             fallbackQualityLabel = fallbackStream?.quality

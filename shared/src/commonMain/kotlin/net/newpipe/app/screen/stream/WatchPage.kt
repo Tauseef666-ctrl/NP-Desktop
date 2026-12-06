@@ -9,6 +9,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,7 +43,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,8 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -93,6 +97,8 @@ import net.newpipe.app.service.QueueRepository
 import net.newpipe.app.service.SavedVideosRepository
 import net.newpipe.app.service.SubscriptionRepository
 import net.newpipe.app.ui.Breakpoints
+import net.newpipe.app.ui.Glass
+import net.newpipe.app.ui.GlassDropdownMenu
 import net.newpipe.app.ui.Motion
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
@@ -371,27 +377,78 @@ private fun PlayerFrame(
     onNext: (() -> Unit)?,
     onPrevious: (() -> Unit)?
 ) {
-    VideoPlayer(
-        controller = controller,
-        thumbnailUrl = details.thumbnailUrl,
-        canPlay = canPlay,
-        onPlay = onPlay,
+    val playerShape = RoundedCornerShape(18.dp)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f),
-        videoStreams = details.videoStreams,
-        selectedVideo = selectedVideo,
-        onSelectVideo = onSelectVideo,
-        audioStreams = details.audioStreams,
-        selectedAudio = selectedAudio,
-        onSelectAudio = onSelectAudio,
-        onShare = onShare,
-        onToggleImmersive = onToggleImmersive,
-        onClose = onClosePlayer,
-        onNext = onNext,
-        onPrevious = onPrevious,
-        audioOnly = audioOnly
-    )
+        contentAlignment = Alignment.Center
+    ) {
+        // Ambient light: an enlarged, blurred copy of the thumbnail glows around the rounded
+        // video, so the boundary matches the colours of the frame like YouTube's ambient mode.
+        // The theme gradient underneath keeps the ring from going black before the thumbnail
+        // loads and gives the glass controls a tint that belongs to the rest of the interface.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                        )
+                    ),
+                    RoundedCornerShape(30.dp)
+                )
+        )
+        if (details.thumbnailUrl != null) {
+            AsyncImage(
+                model = details.thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(30.dp))
+                    .blur(radius = 32.dp)
+                    .graphicsLayer {
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                        alpha = 0.55f
+                    }
+            )
+        }
+        VideoPlayer(
+            controller = controller,
+            thumbnailUrl = details.thumbnailUrl,
+            canPlay = canPlay,
+            onPlay = onPlay,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .shadow(
+                    elevation = 18.dp,
+                    shape = playerShape,
+                    clip = false,
+                    ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                ),
+            videoStreams = details.videoStreams,
+            selectedVideo = selectedVideo,
+            onSelectVideo = onSelectVideo,
+            audioStreams = details.audioStreams,
+            selectedAudio = selectedAudio,
+            onSelectAudio = onSelectAudio,
+            onShare = onShare,
+            onToggleImmersive = onToggleImmersive,
+            onClose = onClosePlayer,
+            onNext = onNext,
+            onPrevious = onPrevious,
+            audioOnly = audioOnly,
+            shape = playerShape
+        )
+    }
 }
 
 /**
@@ -710,7 +767,11 @@ private fun WatchActionBar(
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = Spacing.md),
+            .padding(top = Spacing.md)
+            .clip(RoundedCornerShape(Radius.lg))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f))
+            .border(1.dp, Glass.border, RoundedCornerShape(Radius.lg))
+            .padding(Spacing.sm),
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
@@ -780,7 +841,7 @@ private fun MoreAction(
             onClick = { menuExpanded = true }
         )
 
-        DropdownMenu(
+        GlassDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false }
         ) {
@@ -868,8 +929,10 @@ private fun PlaylistDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(Radius.lg),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp
+            color = Glass.color(0.95f),
+            border = Glass.borderStroke(),
+            tonalElevation = 0.dp,
+            shadowElevation = 28.dp
         ) {
             Column(
                 modifier = Modifier
@@ -1008,7 +1071,14 @@ private fun CommentsSection(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.lg))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, Glass.border, RoundedCornerShape(Radius.lg))
+            .padding(Spacing.md)
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
@@ -1466,7 +1536,8 @@ private fun DescriptionPanel(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(Radius.md)
+        shape = RoundedCornerShape(Radius.md),
+        border = Glass.borderStroke()
     ) {
         Column(
             modifier = Modifier
@@ -1601,8 +1672,7 @@ private fun RelatedHeader(modifier: Modifier = Modifier) {
                 )
                 Switch(
                     checked = autoQueueEnabled,
-                    onCheckedChange = { queueRepository.setAutoQueueEnabled(it) },
-                    modifier = Modifier.height(28.dp)
+                    onCheckedChange = { queueRepository.setAutoQueueEnabled(it) }
                 )
             }
         }
@@ -1644,7 +1714,8 @@ private fun RelatedPanel(
     LazyColumn(
         state = listState,
         modifier = modifier,
-        contentPadding = PaddingValues(bottom = Spacing.lg)
+        contentPadding = PaddingValues(bottom = Spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         item(key = "related-header") {
             RelatedHeader(modifier = Modifier.padding(bottom = Spacing.sm))
@@ -1693,6 +1764,7 @@ private fun RecommendationItem(
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.md))
             .background(background)
+            .border(1.dp, Glass.border, RoundedCornerShape(Radius.md))
             .hoverable(interactionSource)
             .clickable(onClick = onClick)
             .padding(Spacing.sm),

@@ -95,6 +95,14 @@ class StreamViewModel(
     private var autoRetries = 0
 
     /**
+     * Whether the user picked a quality or audio track by hand. The background quality upgrade
+     * replaces the default selection when a richer ladder arrives, but never overrides a
+     * deliberate choice.
+     */
+    private var videoChosenByUser = false
+    private var audioChosenByUser = false
+
+    /**
      * Loads the stream details. Repeated calls with the same url are ignored.
      */
     fun load(serviceId: Int, url: String) {
@@ -102,6 +110,8 @@ class StreamViewModel(
         loadedUrl = url
         loadedServiceId = serviceId
         autoRetries = 0
+        videoChosenByUser = false
+        audioChosenByUser = false
         resetComments()
         startLoad(serviceId, url)
     }
@@ -132,6 +142,38 @@ class StreamViewModel(
                     VideoAudioPreferences.KEY_DEFAULT_AUDIO_FORMAT,
                     VideoAudioPreferences.DEFAULT_AUDIO_FORMAT
                 )
+                // A low-resolution extraction is upgraded in the background: the extra MWEB
+                // client call can take 10-30 seconds and must never hold up the first frame.
+                // The playback starts with the streams that are already available, while the
+                // quality menu and the download dialog receive the richer ladder when it
+                // arrives.
+                val initialDetails = details
+                viewModelScope.launch {
+                    delay(1_500)
+                    if (loadedUrl != url || loadedServiceId != serviceId) return@launch
+                    val upgraded = try {
+                        repository.upgradedStreamDetails(serviceId, url)
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (exception: Exception) {
+                        Logger.w(messageString = "The quality upgrade failed", throwable = exception)
+                        null
+                    } ?: return@launch
+                    if (loadedUrl != url || loadedServiceId != serviceId) return@launch
+                    val current = _details.value ?: return@launch
+                    if (current.url != initialDetails.url) return@launch
+                    _details.value = current.copy(
+                        videoStreams = upgraded.videoStreams,
+                        audioStreams = upgraded.audioStreams,
+                        subtitles = upgraded.subtitles
+                    )
+                    if (!videoChosenByUser) {
+                        _selectedVideo.value = pickPreferredVideo(upgraded, preferredResolution)
+                    }
+                    if (!audioChosenByUser) {
+                        _selectedAudio.value = pickPreferredAudio(upgraded, preferredAudioFormat)
+                    }
+                }
                 _selectedVideo.value = pickPreferredVideo(details, preferredResolution)
                 _selectedAudio.value = pickPreferredAudio(details, preferredAudioFormat)
                 _relatedItems.value = details.relatedItems.distinctBy { it.url }
@@ -203,6 +245,7 @@ class StreamViewModel(
      * Selects the video quality to play.
      */
     fun selectVideo(stream: MediaStream) {
+        videoChosenByUser = true
         _selectedVideo.value = stream
     }
 
@@ -226,6 +269,7 @@ class StreamViewModel(
      * Selects the audio track to play.
      */
     fun selectAudio(stream: MediaStream) {
+        audioChosenByUser = true
         _selectedAudio.value = stream
     }
 

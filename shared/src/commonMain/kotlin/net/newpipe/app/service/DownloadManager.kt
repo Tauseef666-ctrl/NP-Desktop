@@ -83,6 +83,7 @@ object DownloadManager {
         downloader: MediaDownloader,
         repository: DownloadRepository,
         container: String? = null,
+        audioMp3: Boolean = false,
         onResult: (Result<String>) -> Unit = {}
     ) {
         if (stream == null && audio == null) {
@@ -119,6 +120,8 @@ object DownloadManager {
         jobs[id] = scope.launch {
             var error: Throwable? = null
             var mergeFailed = false
+            var mp3Failed = false
+            var convertedToMp3 = false
             val paths = mutableListOf<String>()
 
             try {
@@ -171,6 +174,24 @@ object DownloadManager {
                 }
             }
 
+            if (failure == null && stream == null && audioMp3 && audio != null) {
+                // Songs are delivered as Opus/WebM or AAC/M4A. Convert the downloaded file to
+                // MP3 and embed the thumbnail, so the saved song has a universal format and
+                // cover art. A failed conversion keeps the original file instead.
+                setActive(id, progress = 1f, merging = true)
+                val mp3Path = downloader.convertAudioToMp3(
+                    sourcePath = paths.getOrNull(0) ?: "",
+                    outputName = "$title.mp3",
+                    thumbnailUrl = item.thumbnailUrl
+                )
+                if (mp3Path != null) {
+                    mainPath = mp3Path
+                    convertedToMp3 = true
+                } else {
+                    mp3Failed = true
+                }
+            }
+
             _active.update { current -> current.filterNot { it.id == id } }
             jobs.remove(id)
 
@@ -185,14 +206,24 @@ object DownloadManager {
                 }
 
                 else -> {
-                    val quality = stream?.quality ?: audio?.quality ?: ""
-                    val formatId = stream?.formatId ?: audio?.formatId ?: ""
+                    val originalQuality = stream?.quality ?: audio?.quality ?: ""
+                    val quality = when {
+                        convertedToMp3 -> "MP3 · 192 kbps"
+                        mergeFailed -> "$originalQuality · video only"
+                        mp3Failed -> "$originalQuality · original"
+                        else -> originalQuality
+                    }
+                    val formatId = when {
+                        convertedToMp3 -> "mp3"
+                        else -> stream?.formatId ?: audio?.formatId ?: ""
+                    }
                     repository.add(
                         item = item,
                         filePath = mainPath,
-                        quality = if (mergeFailed) "$quality · video only" else quality,
+                        quality = quality,
                         formatId = formatId,
-                        audioFilePath = registeredAudioPath
+                        audioFilePath = registeredAudioPath,
+                        audioOnly = stream == null
                     )
                     onResult(Result.success(mainPath))
                 }

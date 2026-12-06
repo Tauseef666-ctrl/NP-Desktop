@@ -43,7 +43,8 @@ class DownloadRepository(
         filePath: String,
         quality: String,
         formatId: String,
-        audioFilePath: String? = null
+        audioFilePath: String? = null,
+        audioOnly: Boolean = false
     ) {
         val entry = DownloadedVideo(
             id = filePath,
@@ -52,6 +53,7 @@ class DownloadRepository(
             quality = quality,
             formatId = formatId,
             audioFilePath = audioFilePath,
+            audioOnly = audioOnly,
             downloadedAt = System.currentTimeMillis()
         )
 
@@ -98,6 +100,7 @@ class DownloadRepository(
         val quality: String,
         val formatId: String,
         val audioFilePath: String? = null,
+        val audioOnly: Boolean = false,
         val downloadedAt: Long
     ) {
         fun toDownload() = DownloadedVideo(
@@ -107,6 +110,7 @@ class DownloadRepository(
             quality = quality,
             formatId = formatId,
             audioFilePath = audioFilePath,
+            audioOnly = audioOnly,
             downloadedAt = downloadedAt
         )
 
@@ -118,6 +122,7 @@ class DownloadRepository(
                 quality = download.quality,
                 formatId = download.formatId,
                 audioFilePath = download.audioFilePath,
+                audioOnly = download.audioOnly,
                 downloadedAt = download.downloadedAt
             )
         }

@@ -446,6 +446,7 @@ private fun DownloadRow(
     val fileSize = if (!fileMissing) file.length() else 0L
 
     val typeLabel = when {
+        download.audioOnly -> "Audio · ${download.quality}"
         download.audioFilePath != null -> "Merged · ${download.quality}"
         download.filePath.lowercase().contains("(audio)") -> "Audio only"
         else -> "Video · ${download.quality}"
@@ -590,7 +591,8 @@ private fun playDownloaded(
             videoUrl = fileUrl,
             audioUrl = audioUrl,
             thumbnailUrl = download.item.thumbnailUrl,
-            qualityLabel = download.quality
+            qualityLabel = download.quality,
+            videoExpected = !download.audioOnly
         )
     )
 }

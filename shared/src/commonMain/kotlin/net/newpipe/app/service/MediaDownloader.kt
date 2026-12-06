@@ -39,4 +39,21 @@ expect class MediaDownloader() {
         audioPath: String,
         outputName: String
     ): String?
+
+    /**
+     * Converts a downloaded audio file into an MP3 with an embedded cover image.
+     *
+     * The source file is removed after a successful conversion. Platforms without a bundled
+     * audio converter return `null` and keep the original file.
+     *
+     * @param sourcePath the downloaded audio file
+     * @param outputName the preferred name of the MP3, including the extension
+     * @param thumbnailUrl the cover image to embed, or `null` to convert without cover art
+     * @return the absolute path of the MP3, or `null` when the platform cannot convert
+     */
+    suspend fun convertAudioToMp3(
+        sourcePath: String,
+        outputName: String,
+        thumbnailUrl: String?
+    ): String?
 }
