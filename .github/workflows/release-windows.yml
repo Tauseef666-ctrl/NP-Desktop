@@ -68,10 +68,25 @@ jobs:
           echo "MSI_NAME=$($msi.Name)" >> $env:GITHUB_OUTPUT
           echo "VERSION=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Locate the app image
+        id: appimage
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem -Path "desktopApp/build/compose/binaries/main/app" -Directory |
+            Select-Object -First 1
+          if (-not $dir) {
+            Write-Error "No app image found in build output"
+            exit 1
+          }
+          Write-Host "Found app image: $($dir.FullName)"
+          echo "APP_DIR=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+
       - name: Generate a CycloneDX SBOM
         uses: anchore/sbom-action@v0
         with:
-          path: desktopApp/build/compose/binaries/main
+          # Scan the bundled runtime (JRE + libVLC + jars), not the parent build folder:
+          # the parent holds no regular files, which used to produce an empty SBOM.
+          path: ${{ steps.appimage.outputs.APP_DIR }}
           format: cyclonedx-json
           output-file: np-desktop-${{ steps.locate.outputs.VERSION }}-windows-x86_64.cyclonedx.json
           upload-artifact: false
