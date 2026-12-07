@@ -152,7 +152,7 @@ Flatpak bundle:
 
 ```bash
 ./gradlew --no-configuration-cache :desktopApp:createReleaseDistributable -PvlcPrefix="$PWD/build/vlc-runtime"
-packaging/flatpak/build-flatpak.sh desktopApp/build/compose/binaries/main-release/app/NP-Desktop 0.26.0
+packaging/flatpak/build-flatpak.sh desktopApp/build/compose/binaries/main-release/app/NP-Desktop 0.26.2
 ```
 
 Portable app image (any distribution):

@@ -19,7 +19,7 @@ packaging/linux/build-vlc-runtime.sh build/vlc-runtime
 
 # 3. Package the app image exactly like the release workflow.
 tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 \
-  --numeric-owner -czf np-desktop-0.26.1-linux-x64.tar.gz \
+  --numeric-owner -czf np-desktop-0.26.2-linux-x64.tar.gz \
   -C desktopApp/build/compose/binaries/main-release/app/* .
 
 # 4. Verify that the runtime loads and plays without a system VLC.
