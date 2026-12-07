@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -52,6 +53,7 @@ import net.newpipe.app.service.DownloadRepository
 import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.MediaDownloader
 import net.newpipe.app.model.ContentItem
+import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
 
@@ -211,64 +213,74 @@ fun DownloadDialog(
                     }
                 }
 
-                Box(
+                Column(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(top = Spacing.md)
                         .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.md)
                 ) {
                     when {
                         audioOnly || !supportsVideo -> {
                             if (audioStreams.isEmpty()) {
                                 InfoLine("No audio stream is available for this video")
                             } else {
-                                QualityList(
-                                    title = "Audio quality",
-                                    entries = audioStreams.map { stream ->
-                                        QualityEntry(
-                                            key = stream.url,
-                                            title = audioLabel(stream),
-                                            subtitle = audioSubtitle(stream)
-                                        )
-                                    },
-                                    selectedKey = audioSelection?.url,
-                                    onSelect = { selection ->
-                                        audioTouched = true
-                                        audioSelection =
-                                            audioStreams.firstOrNull { it.url == selection }
-                                    }
-                                )
-                                AudioFormatChoice(
-                                    mp3 = audioMp3,
-                                    onSelect = { audioMp3 = it }
-                                )
+                                DownloadSection {
+                                    QualityList(
+                                        title = "Audio quality",
+                                        entries = audioStreams.map { stream ->
+                                            QualityEntry(
+                                                key = stream.url,
+                                                title = audioLabel(stream),
+                                                subtitle = audioSubtitle(stream)
+                                            )
+                                        },
+                                        selectedKey = audioSelection?.url,
+                                        onSelect = { selection ->
+                                            audioTouched = true
+                                            audioSelection =
+                                                audioStreams.firstOrNull { it.url == selection }
+                                        }
+                                    )
+                                }
+                                DownloadSection {
+                                    AudioFormatChoice(
+                                        mp3 = audioMp3,
+                                        onSelect = { audioMp3 = it }
+                                    )
+                                }
                             }
                         }
 
                         else -> {
-                            QualityList(
-                                title = "Video quality",
-                                entries = videoStreams.map { stream ->
-                                    QualityEntry(
-                                        key = stream.url,
-                                        title = videoLabel(stream),
-                                        subtitle = videoSubtitle(stream, supportsAudio)
-                                    )
-                                },
-                                selectedKey = videoSelection?.url,
-                                onSelect = { selection ->
-                                    videoTouched = true
-                                    videoSelection =
-                                        videoStreams.firstOrNull { it.url == selection }
-                                }
-                            )
+                            DownloadSection {
+                                QualityList(
+                                    title = "Video quality",
+                                    entries = videoStreams.map { stream ->
+                                        QualityEntry(
+                                            key = stream.url,
+                                            title = videoLabel(stream),
+                                            subtitle = videoSubtitle(stream, supportsAudio)
+                                        )
+                                    },
+                                    selectedKey = videoSelection?.url,
+                                    onSelect = { selection ->
+                                        videoTouched = true
+                                        videoSelection =
+                                            videoStreams.firstOrNull { it.url == selection }
+                                    }
+                                )
+                            }
 
                             val video = videoSelection
                             if (video != null && video.isVideoOnly && supportsAudio) {
-                                ContainerChoice(
-                                    selected = mergeContainer,
-                                    onSelect = { mergeContainer = it }
-                                )
+                                DownloadSection {
+                                    ContainerChoice(
+                                        selected = mergeContainer,
+                                        onSelect = { mergeContainer = it }
+                                    )
+                                }
                             }
                         }
                     }
@@ -376,6 +388,30 @@ fun DownloadDialog(
 }
 
 private data class QualityEntry(val key: String, val title: String, val subtitle: String)
+
+/**
+ * A bordered glass card inside the download dialog: each choice group (quality, container,
+ * audio format) gets its own surface, so the rows never bleed into the section below and the
+ * panel keeps the same edge treatment as the video cards.
+ */
+@Composable
+private fun DownloadSection(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Radius.md),
+        color = Glass.color(0.42f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        border = Glass.borderStroke()
+    ) {
+        Column(
+            modifier = Modifier
+                .background(Glass.shine)
+                .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+            content = content
+        )
+    }
+}
 
 @Composable
 private fun TypeChip(

@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,8 +56,10 @@ import net.newpipe.app.screen.search.Message
 import net.newpipe.app.screen.stream.StreamIntents
 import net.newpipe.app.service.PlaylistRepository
 import net.newpipe.app.service.QueueRepository
+import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import net.newpipe.app.viewmodel.playlist.PlaylistViewModel
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_close
@@ -240,6 +243,7 @@ private fun LocalPlaylistHeader(
         }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = Glass.borderStroke(),
             shape = RoundedCornerShape(Radius.lg)
         ) {
             Text(
@@ -323,6 +327,7 @@ private fun PlaylistHeader(details: PlaylistDetails) {
             )
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = Glass.borderStroke(),
                 shape = RoundedCornerShape(Radius.lg)
             ) {
                 Text(
@@ -377,8 +382,9 @@ private fun PlaylistItemRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onOpen),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(

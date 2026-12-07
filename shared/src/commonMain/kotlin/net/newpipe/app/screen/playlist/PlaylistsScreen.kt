@@ -38,8 +38,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,8 +59,8 @@ import net.newpipe.app.model.SavedPlaylist
 import net.newpipe.app.navigation.Destination
 import net.newpipe.app.navigation.Navigator
 import net.newpipe.app.screen.stream.StreamIntents
-import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.ContentException
+import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.PlaylistRepository
 import net.newpipe.app.service.QueueRepository
 import net.newpipe.app.service.SearchRequest
@@ -68,6 +68,7 @@ import net.newpipe.app.service.ServiceRegistry
 import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_arrow_back
 import newpipe.shared.generated.resources.ic_close
@@ -441,6 +442,7 @@ fun PlaylistsScreen(
 private fun CountBadge(text: String) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = Glass.borderStroke(),
         shape = RoundedCornerShape(Radius.lg)
     ) {
         Text(
@@ -466,8 +468,9 @@ private fun PlaylistRow(
     onDelete: () -> Unit
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md)),
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(
@@ -547,8 +550,9 @@ private fun SavedPlaylistRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onOpen),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(
@@ -615,8 +619,9 @@ private fun SavedPlaylistItemRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onPlay),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(
@@ -845,8 +850,9 @@ private fun OnlinePlaylistRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onClick, enabled = !busy),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(

@@ -5,6 +5,8 @@
 
 package net.newpipe.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -31,11 +33,13 @@ fun GlassDropdownMenu(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         shape = RoundedCornerShape(Radius.lg),
-        containerColor = Glass.color(0.94f),
+        containerColor = Glass.color(0.82f),
         tonalElevation = 0.dp,
         shadowElevation = 18.dp,
         border = Glass.borderStroke()
     ) {
-        content()
+        Column(modifier = Modifier.background(Glass.shine)) {
+            content()
+        }
     }
 }

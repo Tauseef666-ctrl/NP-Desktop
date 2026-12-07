@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +77,7 @@ import net.newpipe.app.service.SubscriptionRepository
 import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import net.newpipe.app.ui.trackTextFieldFocus
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_close
@@ -374,9 +376,9 @@ private fun SubscriptionRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.md))
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(
@@ -511,8 +513,9 @@ private fun ChannelSearchDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp
+            color = Glass.color(0.96f),
+            tonalElevation = 0.dp,
+            border = Glass.borderStroke()
         ) {
             Column(
                 modifier = Modifier

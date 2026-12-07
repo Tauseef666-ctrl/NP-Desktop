@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,7 @@ import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.PlayerUiState
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_close
 import newpipe.shared.generated.resources.ic_cloud_download
@@ -321,8 +323,9 @@ fun DownloadsScreen(
 @Composable
 private fun ActiveDownloadRow(active: DownloadManager.Active) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md)),
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Column(
@@ -405,6 +408,7 @@ private fun DownloadsEmptyState() {
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = Glass.borderStroke(),
             shape = RoundedCornerShape(Radius.lg)
         ) {
             Icon(

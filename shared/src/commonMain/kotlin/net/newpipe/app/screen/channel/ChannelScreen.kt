@@ -63,6 +63,7 @@ import net.newpipe.app.service.SubscriptionRepository
 import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import net.newpipe.app.util.formatSubscriberCount
 import net.newpipe.app.viewmodel.channel.ChannelViewModel
 import newpipe.shared.generated.resources.Res
@@ -245,8 +246,9 @@ private fun ChannelContent(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                                    .glassCard(RoundedCornerShape(Radius.md)),
+                                color = Color.Transparent,
                                 shape = RoundedCornerShape(Radius.md)
                             ) {
                                 Column(modifier = Modifier.padding(Spacing.md)) {
@@ -429,8 +431,9 @@ private fun PlaylistCard(
             .fillMaxWidth()
             .padding(horizontal = Spacing.xs)
             .clip(RoundedCornerShape(Radius.md))
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Column {

@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,8 +52,10 @@ import net.newpipe.app.preferences.NotificationPreferences
 import net.newpipe.app.service.SubscriptionRepository
 import net.newpipe.app.service.UploadNotificationRepository
 import net.newpipe.app.service.UploadNotificationService
+import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_notifications
 import newpipe.shared.generated.resources.ic_play_arrow
@@ -166,9 +169,11 @@ private fun NotificationSettingsPanel(
     onCheckNow: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.lg),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.lg))
     ) {
         Column(
             modifier = Modifier.padding(Spacing.md),
@@ -255,6 +260,7 @@ private fun NotificationsEmptyState(checking: Boolean) {
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = Glass.borderStroke(),
             shape = RoundedCornerShape(Radius.lg)
         ) {
             Icon(

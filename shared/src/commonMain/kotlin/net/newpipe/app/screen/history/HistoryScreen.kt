@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +50,7 @@ import net.newpipe.app.service.WatchHistoryRepository
 import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.ic_history
 import newpipe.shared.generated.resources.ic_play_arrow
@@ -88,6 +90,7 @@ fun HistoryScreen(
                 if (items.isNotEmpty()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = Glass.borderStroke(),
                         shape = RoundedCornerShape(Radius.lg)
                     ) {
                         Text(
@@ -197,6 +200,7 @@ private fun HistoryEmptyState() {
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = Glass.borderStroke(),
             shape = RoundedCornerShape(Radius.lg)
         ) {
             Icon(
@@ -232,8 +236,9 @@ private fun HistoryRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md))
             .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Row(

@@ -15,12 +15,11 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +27,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,12 +49,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +102,7 @@ import net.newpipe.app.ui.GlassDropdownMenu
 import net.newpipe.app.ui.Motion
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
+import net.newpipe.app.ui.glassCard
 import net.newpipe.app.ui.trackTextFieldFocus
 import net.newpipe.app.util.formatDuration
 import net.newpipe.app.util.formatSubscriberCount
@@ -117,15 +118,15 @@ import newpipe.shared.generated.resources.ic_file_download
 import newpipe.shared.generated.resources.ic_headset
 import newpipe.shared.generated.resources.ic_link
 import newpipe.shared.generated.resources.ic_more_vert
-import newpipe.shared.generated.resources.ic_picture_in_picture
 import newpipe.shared.generated.resources.ic_open_in_new
+import newpipe.shared.generated.resources.ic_picture_in_picture
 import newpipe.shared.generated.resources.ic_playlist_add
 import newpipe.shared.generated.resources.ic_push_pin
 import newpipe.shared.generated.resources.ic_subscriptions
 import newpipe.shared.generated.resources.ic_thumb_down
 import newpipe.shared.generated.resources.ic_thumb_up
-import newpipe.shared.generated.resources.ic_watch_later
 import newpipe.shared.generated.resources.ic_verified
+import newpipe.shared.generated.resources.ic_watch_later
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
@@ -595,6 +596,7 @@ private fun ReactionCount(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = Glass.borderStroke(),
         shape = RoundedCornerShape(Radius.lg)
     ) {
         Row(
@@ -1478,8 +1480,10 @@ private fun CommentStatus(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+            .fillMaxWidth()
+            .glassCard(RoundedCornerShape(Radius.md)),
+        color = Color.Transparent,
         shape = RoundedCornerShape(Radius.md)
     ) {
         Column(
