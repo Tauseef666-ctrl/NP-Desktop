@@ -5,7 +5,7 @@ This guide covers installing NP Desktop on Windows and Linux, verifying your dow
 ## Download
 
 1. Go to the [Releases page](https://github.com/Tauseef666-ctrl/NP-Desktop/releases).
-2. Open the latest release (currently **v0.26.0**).
+2. Open the latest release (currently **v0.26.1**).
 3. Download the file for your platform:
 
 | Platform | File | Notes |
