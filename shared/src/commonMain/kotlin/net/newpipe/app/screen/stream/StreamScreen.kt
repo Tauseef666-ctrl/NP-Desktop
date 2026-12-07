@@ -602,10 +602,17 @@ private fun playStream(
     // The player's emergency fallback: the richest muxed stream of the plain extraction, which
     // plays from its own direct url without the SABR relay. When the chosen route delivers no
     // media at all (YouTube walling every relay session, for example), the player switches to
-    // it instead of leaving a dead screen.
+    // it instead of leaving a dead screen. A ladder that only has video-only streams (the iOS
+    // producer ladder) falls back to its lowest quality: the stream that is most likely to ride
+    // out a weak network.
     val fallbackStream = details.videoStreams
         .filter { !it.isVideoOnly && it.url != selectedVideoUrl }
         .maxByOrNull { it.height ?: 0 }
+        ?: details.videoStreams
+            .filter { it.isVideoOnly && it.url != selectedVideoUrl && it.height != null }
+            .minByOrNull { it.height ?: 0 }
+    // A video-only fallback needs the same separate audio track as the chosen stream.
+    val fallbackAudioUrl = if (fallbackStream?.isVideoOnly == true) playbackAudioUrl else null
 
     controller.play(
         PlaybackRequest(
@@ -620,6 +627,7 @@ private fun playStream(
             fps = selectedVideo?.fps,
             live = details.liveNow,
             fallbackVideoUrl = fallbackStream?.url,
+            fallbackAudioUrl = fallbackAudioUrl,
             fallbackQualityLabel = fallbackStream?.quality
         )
     )

@@ -115,11 +115,38 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
     private var activeRequest: PlaybackRequest? = null
 
     /**
-     * Guards the automatic retry so a failing playback is restarted at most once; set again in
-     * every [play] call.
+     * How often the current playback was already restarted after a failure. Bounded, so a dead
+     * stream fails visibly instead of retrying forever; reset by every [play] call, because a
+     * fresh user action deserves a fresh budget.
      */
     @Volatile
-    private var retriedOnError = false
+    private var errorRetries = 0
+
+    /**
+     * Whether an automatic restart is already waiting to run. libVLC can report several error
+     * events for one failed attempt; without this gate every one of them scheduled its own
+     * restart and the retries prepared media over each other.
+     */
+    @Volatile
+    private var retryScheduled = false
+
+    /**
+     * Whether a new media attempt is currently being prepared. libVLC reports the error of the
+     * attempt that is already being torn down asynchronously; without this gate that stale
+     * event was attributed to the fresh attempt and failed it before its first frame. The
+     * retry of a slow stream then died within milliseconds — the "Playback failed" that hit
+     * every video.
+     */
+    @Volatile
+    private var preparingNewMedia = false
+
+    /**
+     * The instant up to which libVLC error events still belong to the previous media attempt.
+     * Covers the asynchronous teardown drain after the next media has been handed to the
+     * player, when an old elementary stream can still report its failure.
+     */
+    @Volatile
+    private var staleErrorWindowEndMs = 0L
 
     /**
      * The web url and timestamp of the last [play] call; identical calls within the window are
@@ -309,6 +336,16 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                 }
 
                 override fun error(mediaPlayer: MediaPlayer) {
+                    // The teardown of a failed attempt keeps reporting asynchronously. Such an
+                    // error must never be counted against the attempt that is being prepared
+                    // in its place: the retry would kill itself before its first frame.
+                    if (isStaleError()) {
+                        Logger.d(
+                            messageString = "Ignoring an error event from the superseded " +
+                                "media attempt"
+                        )
+                        return
+                    }
                     Logger.e(
                         messageString = "libVLC reported an error event" +
                             " (video='${activeRequest?.title}' webUrl='${activeRequest?.webUrl}')"
@@ -316,44 +353,41 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                     // A SABR stream that dies mid-playback is reconnected at its position, not
                     // restarted from the beginning.
                     if (maybeChainSabr()) return
-                    if (!retriedOnError) {
-                        retriedOnError = true
-                        val request = activeRequest
-                        if (request != null) {
-                            // The libVLC event thread must not be blocked here; the retry is
-                            // scheduled on the controller scope and all libVLC work is queued
-                            // through submit() again. A short delay lets the broken ES output
-                            // of the failed attempt shut down before the retry prepares fresh.
-                            scope.launch {
-                                delay(RETRY_DELAY_MS)
-                                retryPlayback(request)
-                            }
-                            return
-                        }
-                    }
-                    val request = activeRequest
-                    if (request != null && !request.fallbackVideoUrl.isNullOrEmpty() &&
-                        request.fallbackVideoUrl != request.videoUrl
-                    ) {
-                        // A fast relay failure reaches this path instead of the watchdog: the
-                        // session dies before any media (the relay answers 502 immediately) and
-                        // libVLC raises its error events within seconds. The muxed fallback
-                        // gets the same switch the watchdog would have given a hanging start.
-                        Logger.w(
-                            messageString = "The SABR stream failed to open; switching to the " +
-                                "muxed fallback (${request.fallbackQualityLabel ?: "fallback quality"})"
+                    val request = activeRequest ?: return
+                    if (retryScheduled) {
+                        Logger.d(
+                            messageString = "Ignoring an error event; a retry of " +
+                                "'${request.title}' is already scheduled"
                         )
-                        SabrMediaServer.markTrackWalled(request.videoUrl)
-                        scope.launch { playFallback(request) }
                         return
                     }
-                    _state.update { it.copy(playing = false, loading = false, error = "Playback failed") }
-                    // A dead playback keeps its stale audio elementary stream otherwise, which
-                    // can keep playing sound in the background; stop and reset kill it.
-                    player.submit {
-                        player.controls().stop()
-                        player.media().reset()
+                    // A stream that already failed once on this route is not retried on the
+                    // same route again when a fallback exists: on a slow or flaky CDN the
+                    // lighter fallback is the rescue, not another attempt at the stream that
+                    // just died.
+                    if (hasFallback(request) && errorRetries >= 1) {
+                        switchToFallback(request, "the stream failed repeatedly")
+                        return
                     }
+                    if (errorRetries < MAX_ERROR_RETRIES) {
+                        errorRetries++
+                        retryScheduled = true
+                        Logger.w(
+                            messageString = "Retrying '${request.title}' after an error " +
+                                "($errorRetries/$MAX_ERROR_RETRIES)"
+                        )
+                        // The libVLC event thread must not be blocked here; the retry is
+                        // scheduled on the controller scope and all libVLC work is queued
+                        // through submit() again. The pause lets the broken ES output of the
+                        // failed attempt shut down and gives a momentary CDN or DNS hiccup
+                        // time to pass.
+                        scope.launch {
+                            delay(retryDelayMs(errorRetries))
+                            retryPlayback(request)
+                        }
+                        return
+                    }
+                    failPlayback(request)
                 }
 
                 override fun lengthChanged(mediaPlayer: MediaPlayer, length: Long) {
@@ -469,8 +503,13 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
             )
         }
         ticker?.cancel()
+        // Any media that was active before is about to be replaced: its asynchronous error
+        // events are stale from this point on.
+        val hadActiveMedia = activeRequest != null
         activeRequest = request
-        retriedOnError = false
+        errorRetries = 0
+        retryScheduled = false
+        if (hadActiveMedia) beginFreshAttempt() else finishFreshAttempt()
         // A new media also starts a new SABR chaining budget.
         sabrChains = 0
         sabrChainScheduled = false
@@ -515,6 +554,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         scope.launch(Dispatchers.IO) {
             val player = player
             if (player == null) {
+                finishFreshAttempt()
                 _state.update { it.copy(loading = false, error = unavailableMessage()) }
                 return@launch
             }
@@ -553,8 +593,15 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                     }
 
                 if (!player.media().prepare(mediaUrl)) {
-                    _state.update {
-                        it.copy(loading = false, error = "The video stream could not be opened")
+                    if (hasFallback(request)) {
+                        switchToFallback(request, "the stream could not be opened")
+                    } else {
+                        _state.update {
+                            it.copy(
+                                loading = false,
+                                error = "The video stream could not be opened"
+                            )
+                        }
                     }
                     return@submit
                 }
@@ -586,17 +633,40 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                         error = exception.message ?: "The playback could not be started"
                     )
                 }
+            } finally {
+                // The new media is handed to the player: from here on its own errors are real.
+                finishFreshAttempt()
             }
         }
     }
 
     /**
-     * Restarts the current playback once after libVLC reported an error: the player is stopped
-     * and reset first so the failed attempt's elementary streams die before a fresh prepare
+     * Restarts the current playback after libVLC reported an error: the player is stopped and
+     * reset first so the failed attempt's elementary streams die before a fresh prepare
      * reattaches the audio slave and plays again.
+     *
+     * The retry reuses the request's urls and the position it started at; the budget of
+     * restarts lives in [errorRetries] and is consumed by the caller, so a dead stream ends in
+     * the fallback or a visible error instead of an endless restart loop.
      */
     private fun retryPlayback(request: PlaybackRequest) {
-        val player = player ?: return
+        // A newer playback replaced this one while the retry was waiting: resurrecting the old
+        // media would stop the video the user just started.
+        if (activeRequest !== request) {
+            retryScheduled = false
+            Logger.i(messageString = "A stale retry of '${request.title}' was dropped")
+            return
+        }
+        val player = player
+        if (player == null) {
+            retryScheduled = false
+            finishFreshAttempt()
+            return
+        }
+        // Gate first: an error event of the attempt being torn down may arrive at any moment,
+        // including between this call and the queued submit below.
+        beginFreshAttempt()
+        retryScheduled = false
         Logger.i(messageString = "Retrying playback of '${request.title}' after an error")
         playbackStartedAt = System.currentTimeMillis()
         lastFrameAt = playbackStartedAt
@@ -619,8 +689,10 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                         0L
                     }
                 if (!player.media().prepare(mediaUrl)) {
-                    _state.update {
-                        it.copy(playing = false, loading = false, error = "Playback failed")
+                    if (hasFallback(request)) {
+                        switchToFallback(request, "the stream could not be reopened")
+                    } else {
+                        failPlayback(request)
                     }
                     return@submit
                 }
@@ -637,9 +709,9 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                     messageString = "The retry of '${request.title}' failed",
                     throwable = exception
                 )
-                _state.update {
-                    it.copy(playing = false, loading = false, error = "Playback failed")
-                }
+                failPlayback(request)
+            } finally {
+                finishFreshAttempt()
             }
         }
     }
@@ -709,7 +781,13 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
             sabrChainScheduled = false
             return
         }
-        val player = player ?: return
+        val player = player
+        if (player == null) {
+            sabrChainScheduled = false
+            finishFreshAttempt()
+            return
+        }
+        beginFreshAttempt()
         Logger.i(messageString = "Reconnecting '${request.title}' at ${positionMs}ms")
         playbackStartedAt = System.currentTimeMillis()
         lastFrameAt = playbackStartedAt
@@ -728,8 +806,10 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                 pendingSeekMs = 0L
                 if (!player.media().prepare(withSabrStart(request.videoUrl, positionMs))) {
                     sabrChainScheduled = false
-                    _state.update {
-                        it.copy(playing = false, loading = false, error = "Playback failed")
+                    if (hasFallback(request)) {
+                        switchToFallback(request, "the relay stream could not be reopened")
+                    } else {
+                        failPlayback(request)
                     }
                     return@submit
                 }
@@ -747,26 +827,26 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                     throwable = exception
                 )
                 sabrChainScheduled = false
-                _state.update {
-                    it.copy(playing = false, loading = false, error = "Playback failed")
-                }
+                failPlayback(request)
+            } finally {
+                finishFreshAttempt()
             }
         }
     }
 
     /**
      * The watchdog path for a playback from which no media ever arrived: no decoded frame and
-     * no progress after the watchdog window. A SABR playback whose relay connection produced
-     * nothing (the relay already retried with fresh stream extractions) is switched to the
-     * request's muxed fallback, because a route YouTube walls for every session cannot be
-     * summoned back by reconnecting; without a fallback the connection is force-reconnected a
-     * bounded number of times. Non-SABR playbacks are retried once. When the budget is spent
-     * the playback fails visibly instead of hanging as a black screen.
+     * no progress after the watchdog window. Any playback that has a fallback is switched to
+     * it first, because a slow or walled route cannot be summoned back by reconnecting and the
+     * lighter fallback stream is the honest rescue. Without a fallback a SABR playback is
+     * force-reconnected a bounded number of times, a direct playback is retried with the same
+     * bounded budget as an error event. When the budget is spent the playback fails visibly
+     * instead of hanging as a black screen.
      *
      * Runs on the ticker coroutine; all libVLC work is queued through `player.submit`.
      */
     private fun handleStuckPlayback() {
-        val player = player ?: return
+        if (player == null) return
         val request = activeRequest
         if (request == null) {
             playbackStartedAt = 0
@@ -778,19 +858,13 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
+        if (hasFallback(request) && !request.live) {
+            // The rescue is the verdict on this route: record the wall so a fresh quality
+            // pick starts the fallback directly instead of repeating the doomed attempt.
+            switchToFallback(request, "no media arrived within the watchdog window")
+            return
+        }
         if (isSabrMedia(request.videoUrl)) {
-            val fallbackUrl = request.fallbackVideoUrl
-            if (!fallbackUrl.isNullOrEmpty() && fallbackUrl != request.videoUrl) {
-                Logger.w(
-                    messageString = "The SABR stream produced no media; switching to the " +
-                        "muxed fallback (${request.fallbackQualityLabel ?: "fallback quality"})"
-                )
-                // The rescue is the verdict on this route: record the wall so a fresh quality
-                // pick starts the fallback directly instead of repeating the doomed attempt.
-                SabrMediaServer.markTrackWalled(request.videoUrl)
-                playFallback(request)
-                return
-            }
             if (!sabrChainScheduled && stuckChains < STUCK_CHAIN_LIMIT) {
                 stuckChains++
                 sabrChainScheduled = true
@@ -806,20 +880,16 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                 }
                 return
             }
-        } else if (!retriedOnError) {
-            retriedOnError = true
+        } else if (errorRetries < MAX_ERROR_RETRIES) {
+            errorRetries++
+            Logger.w(
+                messageString = "No media arrived within the watchdog window; retrying " +
+                    "'${request.title}' ($errorRetries/$MAX_ERROR_RETRIES)"
+            )
             retryPlayback(request)
             return
         }
-        Logger.w(messageString = "The playback produced no media; failing with an error")
-        playbackStartedAt = 0
-        _state.update {
-            it.copy(playing = false, loading = false, error = STUCK_ERROR_MESSAGE)
-        }
-        player.submit {
-            player.controls().stop()
-            player.media().reset()
-        }
+        failPlayback(request)
     }
 
     /**
@@ -829,17 +899,101 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
      */
     private fun playFallback(request: PlaybackRequest) {
         val fallbackUrl = request.fallbackVideoUrl ?: return
+        // Resume at the position the failed attempt reached, when the fallback is a direct
+        // stream that can be seeked; the original start position is the floor.
+        val position = maxOf(request.startPositionMs, _state.value.positionMs)
         play(
             request.copy(
                 videoUrl = fallbackUrl,
                 audioUrl = request.fallbackAudioUrl,
                 qualityLabel = request.fallbackQualityLabel ?: request.qualityLabel,
+                startPositionMs = position,
                 // The fallback replaces the whole media; there is no fallback behind it.
                 fallbackVideoUrl = null,
                 fallbackAudioUrl = null,
                 fallbackQualityLabel = null
             )
         )
+    }
+
+    /**
+     * Marks the beginning of a fresh media attempt. Error events of the media that is being
+     * replaced arrive asynchronously; they belong to the old attempt and must not be counted
+     * against the new one.
+     */
+    private fun beginFreshAttempt() {
+        preparingNewMedia = true
+        staleErrorWindowEndMs = System.currentTimeMillis() + STALE_ERROR_WINDOW_MS
+    }
+
+    /**
+     * Marks the point where the new media was handed to the player: a short grace window still
+     * absorbs the last error of the previous pipeline, after that the new attempt's own errors
+     * are real.
+     */
+    private fun finishFreshAttempt() {
+        preparingNewMedia = false
+        if (staleErrorWindowEndMs != 0L) {
+            staleErrorWindowEndMs = System.currentTimeMillis() + FRESH_MEDIA_GRACE_MS
+        }
+    }
+
+    /**
+     * Whether a libVLC error event belongs to the media attempt that is being replaced.
+     */
+    private fun isStaleError(): Boolean =
+        preparingNewMedia || System.currentTimeMillis() < staleErrorWindowEndMs
+
+    /**
+     * Whether the request carries a usable emergency stream behind the chosen one.
+     */
+    private fun hasFallback(request: PlaybackRequest): Boolean {
+        val fallback = request.fallbackVideoUrl
+        return !fallback.isNullOrEmpty() && fallback != request.videoUrl
+    }
+
+    /**
+     * Moves the playback to its emergency fallback. The fallback is prepared by a full [play],
+     * so all budgets restart and the lighter stream gets its own fair chance.
+     */
+    private fun switchToFallback(request: PlaybackRequest, reason: String) {
+        Logger.w(
+            messageString = "Switching '${request.title}' to the fallback stream " +
+                "(${request.fallbackQualityLabel ?: "fallback quality"}) because $reason"
+        )
+        // The rescue is the verdict on a SABR route: record the wall so a fresh quality pick
+        // starts the fallback directly instead of repeating the doomed attempt.
+        if (isSabrMedia(request.videoUrl)) {
+            SabrMediaServer.markTrackWalled(request.videoUrl)
+        }
+        retryScheduled = false
+        sabrChainScheduled = false
+        playFallback(request)
+    }
+
+    /**
+     * Ends the playback visibly after every rescue was spent: the user sees what happened and
+     * can start the video again with the retry action.
+     */
+    private fun failPlayback(request: PlaybackRequest) {
+        retryScheduled = false
+        sabrChainScheduled = false
+        if (activeRequest !== request) return
+        Logger.w(
+            messageString = "The playback of '${request.title}' failed after " +
+                "$errorRetries retries"
+        )
+        playbackStartedAt = 0
+        _state.update {
+            it.copy(playing = false, loading = false, error = STUCK_ERROR_MESSAGE)
+        }
+        val player = player ?: return
+        // A dead playback keeps its stale audio elementary stream otherwise, which can keep
+        // playing sound in the background; stop and reset kill it.
+        player.submit {
+            runCatching { player.controls().stop() }
+            runCatching { player.media().reset() }
+        }
     }
 
     /**
@@ -930,6 +1084,19 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         player.submit {
             player.controls().stop()
             player.media().reset()
+        }
+    }
+
+    /**
+     * Retries the failed playback with its last request on demand. The automatic retries may
+     * all have been spent on a transient outage; the user's explicit retry gets a fresh budget.
+     */
+    override fun retry() {
+        val request = activeRequest ?: return
+        scope.launch {
+            errorRetries = 0
+            retryScheduled = false
+            retryPlayback(request)
         }
     }
 
@@ -1356,9 +1523,35 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         private const val RECENT_WALL_MS = 60_000L
 
         /**
-         * The delay before the automatic retry after a libVLC error event.
+         * How often a failed playback is restarted before it either switches to its fallback
+         * or reports the failure. Two restarts ride out a momentary CDN hiccup or a DNS drop
+         * without leaving the user on a dead screen for the full watchdog window.
+         */
+        private const val MAX_ERROR_RETRIES = 2
+
+        /**
+         * The delay before the first automatic retry after a libVLC error event. Every further
+         * retry doubles it, so a slow start has time to pass.
          */
         private const val RETRY_DELAY_MS = 800L
+
+        /**
+         * The delay of the given automatic retry, counted from one: 800ms, 1600ms, 3200ms.
+         */
+        private fun retryDelayMs(attempt: Int): Long =
+            RETRY_DELAY_MS shl (attempt - 1).coerceIn(0, 2)
+
+        /**
+         * How long the asynchronous error events of a replaced media are still attributed to
+         * that media. Covers the teardown settle plus a slow prepare.
+         */
+        private const val STALE_ERROR_WINDOW_MS = 2_500L
+
+        /**
+         * The grace window after the new media was handed to the player, in which the last
+         * error of the old pipeline can still arrive.
+         */
+        private const val FRESH_MEDIA_GRACE_MS = 500L
 
         /**
          * How often a SABR playback may be reconnected across stream generations; each
@@ -1429,7 +1622,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         private const val STUCK_CHAIN_LIMIT = 3
 
         /**
-         * The error shown when even the watchdog reconnects could not bring any media up.
+         * The error shown when even the automatic retries could not bring any media up.
          */
         private const val STUCK_ERROR_MESSAGE =
             "Playback failed — no media could be streamed for this video. " +

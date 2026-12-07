@@ -244,11 +244,30 @@ fun PlayerControls(
 
         val errorText = error
         if (errorText != null) {
-            Text(
-                text = errorText,
-                style = MaterialTheme.typography.bodySmall,
-                color = PlayerError
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PlayerError,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { controller.retry() },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                ) {
+                    Text(
+                        text = "Try again",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PlayerForeground
+                    )
+                }
+            }
         }
     }
 }

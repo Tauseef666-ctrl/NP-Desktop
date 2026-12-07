@@ -141,6 +141,12 @@ interface PlaybackController {
     fun play(request: PlaybackRequest)
 
     /**
+     * Retries the current playback after it reported an error, with a fresh retry budget.
+     * Implementations without playback ignore it.
+     */
+    fun retry() {}
+
+    /**
      * Whether the stream addressed by [url] is temporarily unavailable: its SABR route was
      * walled by YouTube moments ago, so picking it would only dead-load and fall back. The
      * player interface uses this to mark such qualities in the quality menu instead of
