@@ -68,6 +68,10 @@ jobs:
           echo "MSI_NAME=$($msi.Name)" >> $env:GITHUB_OUTPUT
           echo "VERSION=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Build the app image for the SBOM
+        run: ./gradlew.bat :desktopApp:createDistributable --no-daemon
+        shell: cmd
+
       - name: Locate the app image
         id: appimage
         shell: pwsh
