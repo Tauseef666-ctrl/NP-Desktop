@@ -127,7 +127,7 @@ class StreamViewModel(
         _channel.value = null
 
         viewModelScope.launch {
-            var retryNetwork = false
+            var retryAttempt = false
             try {
                 val details = repository.streamDetails(serviceId, url)
                 // A newer load call supersedes this attempt: applying the stale result would
@@ -208,7 +208,23 @@ class StreamViewModel(
                 if (loadedUrl == url && loadedServiceId == serviceId) {
                     if (autoRetries < 1) {
                         autoRetries++
-                        retryNetwork = true
+                        retryAttempt = true
+                    } else {
+                        _error.value = exception.message
+                    }
+                }
+            } catch (exception: ContentException.Extraction) {
+                // The extraction engine occasionally answers "This video is not available" on
+                // a cold, flaky connection and opens the same video on the next try. Ride that
+                // transient refusal out once instead of showing a dead error screen.
+                Logger.e(
+                    messageString = "Loading the stream failed (extraction)",
+                    throwable = exception
+                )
+                if (loadedUrl == url && loadedServiceId == serviceId) {
+                    if (autoRetries < 1) {
+                        autoRetries++
+                        retryAttempt = true
                     } else {
                         _error.value = exception.message
                     }
@@ -226,11 +242,11 @@ class StreamViewModel(
             } finally {
                 // Only the attempt the ui is still waiting for clears the indicator: a
                 // superseded attempt must not hide the loading state of the newer one.
-                if (!retryNetwork && loadedUrl == url && loadedServiceId == serviceId) {
+                if (!retryAttempt && loadedUrl == url && loadedServiceId == serviceId) {
                     _loading.value = false
                 }
             }
-            if (retryNetwork) {
+            if (retryAttempt) {
                 // Rides out the momentary network drop and runs the whole attempt again, unless
                 // the user moved on to another video while this attempt was waiting.
                 delay(1_500)

@@ -5,6 +5,8 @@
 
 package net.newpipe.app.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * A streaming service supported by the extraction engine.
  *
@@ -19,6 +21,7 @@ data class ServiceInfo(
 /**
  * The kind of content an item refers to.
  */
+@Serializable
 enum class ContentType {
     STREAM,
     CHANNEL,
@@ -28,6 +31,7 @@ enum class ContentType {
 /**
  * A single entry of a content list: a search result, a channel upload or a playlist entry.
  */
+@Serializable
 data class ContentItem(
     val serviceId: Int,
     val url: String,

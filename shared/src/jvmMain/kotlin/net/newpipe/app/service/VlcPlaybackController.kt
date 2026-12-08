@@ -228,6 +228,14 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
     private var lastFrameAt = 0L
 
     /**
+     * Whether the first decoded frame of the current media attempt has already been logged. The
+     * log line is the honest end-to-end start metric: it includes extraction, relay warm-up and
+     * libVLC's own buffering.
+     */
+    @Volatile
+    private var firstFrameLogged = false
+
+    /**
      * The last frame object seen by the watchdog, to detect a fresh frame by identity; only
      * touched from the ticker coroutine.
      */
@@ -519,6 +527,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         playingBaselineMs = 0L
         playbackStartedAt = now
         lastFrameAt = now
+        firstFrameLogged = false
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
@@ -670,6 +679,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         Logger.i(messageString = "Retrying playback of '${request.title}' after an error")
         playbackStartedAt = System.currentTimeMillis()
         lastFrameAt = playbackStartedAt
+        firstFrameLogged = false
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
@@ -791,6 +801,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         Logger.i(messageString = "Reconnecting '${request.title}' at ${positionMs}ms")
         playbackStartedAt = System.currentTimeMillis()
         lastFrameAt = playbackStartedAt
+        firstFrameLogged = false
         lastWatchdogFrame = null
         lastProgressAt = 0L
         everProgressedMs = 0L
@@ -1204,6 +1215,16 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
                         // Only the newest copied frame is worth converting: if conversions
                         // lag behind delivery, the intermediate ones are already stale.
                         if (sequence == frameSequence.get()) {
+                            if (!firstFrameLogged) {
+                                firstFrameLogged = true
+                                val elapsed =
+                                    (System.currentTimeMillis() - playbackStartedAt)
+                                        .coerceAtLeast(0L)
+                                Logger.i(
+                                    messageString = "First frame of " +
+                                        "'${activeRequest?.title.orEmpty()}' after ${elapsed}ms"
+                                )
+                            }
                             runCatching { pixels.toVideoImage(width, height) }.getOrNull()?.let {
                                 _frame.value = VideoFrame(width, height, it)
                             }
@@ -1495,7 +1516,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
          * picture). Reliability beats the extra CPU headroom here.
          */
         private val LIBRARY_ARGUMENTS = arrayOf(
-            "--network-caching=2000",
+            "--network-caching=1000",
             "--live-caching=2000",
             "--http-reconnect",
             "--no-video-title-show",
@@ -1517,10 +1538,11 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         /**
          * How long a video's walled route is remembered: within this window a new quality pick
          * of the same video starts the muxed fallback directly instead of dead-loading through
-         * another walled SABR attempt. After the window a fresh attempt is allowed, so a wall
-         * that lifted is discovered again.
+         * another walled SABR attempt. Ten minutes covers the usual "back out, reopen the same
+         * video" flow, which used to wait the full watchdog window again. After the window a
+         * fresh attempt is allowed, so a wall that lifted is discovered again.
          */
-        private const val RECENT_WALL_MS = 60_000L
+        private const val RECENT_WALL_MS = 10 * 60_000L
 
         /**
          * How often a failed playback is restarted before it either switches to its fallback
@@ -1596,24 +1618,27 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
 
         /**
          * How long a playback may produce neither a frame nor progress before the watchdog
-         * declares it stuck. Generous, because a slow YouTube CDN can take tens of seconds to
-         * deliver the first media bytes even after the stream urls were extracted.
+         * declares it stuck. It stays generous for a direct CDN stream, but shorter than the
+         * old minute: a stream that has not delivered a single frame by then is overwhelmingly
+         * likely to be dead, and waiting longer only keeps the user on a black screen.
          */
-        private const val STUCK_WATCHDOG_MS = 60_000L
+        private const val STUCK_WATCHDOG_MS = 20_000L
 
         /**
-         * The watchdog window for any SABR playback: the relay has to create a fresh session
-         * and pre-buffer the first media round, which can take longer than the old 12 seconds
-         * on a slow network. A false retry resets that wait and makes the player look broken.
+         * The watchdog window for any SABR playback. The relay now releases its response as
+         * soon as the first media segment is in hand, so a healthy route starts within a few
+         * seconds; the window only has to cover a slow YouTube round trip before the segment
+         * arrives. A much shorter window than the direct one also means a walled SABR route is
+         * replaced by the muxed fallback before the user gives up on it.
          */
-        private const val STUCK_SABR_WATCHDOG_MS = 40_000L
+        private const val STUCK_SABR_WATCHDOG_MS = 12_000L
 
         /**
          * The watchdog window for a SABR playback whose route the relay already knows is
          * walled (its last connection ended without a single media byte): the failure is
          * certain, so the muxed fallback is switched to quickly.
          */
-        private const val STUCK_WALLED_WINDOW_MS = 10_000L
+        private const val STUCK_WALLED_WINDOW_MS = 5_000L
 
         /**
          * How many watchdog force-reconnects a stuck SABR playback gets before it fails

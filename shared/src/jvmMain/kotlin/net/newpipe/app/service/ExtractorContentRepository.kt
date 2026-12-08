@@ -10,7 +10,10 @@ import com.grack.nanojson.JsonArray
 import com.grack.nanojson.JsonObject
 import com.grack.nanojson.JsonParser
 import com.grack.nanojson.JsonWriter
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -20,6 +23,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import net.newpipe.app.model.ChannelDetails
 import net.newpipe.app.model.CommentItem
 import net.newpipe.app.model.CommentsPage
@@ -31,6 +37,7 @@ import net.newpipe.app.model.ResolvedContent
 import net.newpipe.app.model.ServiceInfo
 import net.newpipe.app.model.StreamDetails
 import net.newpipe.app.model.SubtitleTrack
+import net.newpipe.app.platform.DesktopPaths
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.NewPipe
@@ -214,6 +221,60 @@ class ExtractorContentRepository(
             }
         }
     }
+
+    /**
+     * Restores the feed that was on screen when the app was closed last, so the home screen has
+     * content before the first network response arrives.
+     */
+    override suspend fun cachedHomeFeed(serviceId: Int): List<ContentItem> =
+        withContext(Dispatchers.IO) {
+            val file = homeFeedFile(serviceId)
+            if (!file.isFile) return@withContext emptyList()
+            runCatching {
+                val snapshot = homeFeedJson.decodeFromString<HomeFeedSnapshot>(file.readText())
+                val age = System.currentTimeMillis() - snapshot.savedAtMs
+                if (snapshot.serviceId != serviceId || age > HOME_FEED_CACHE_TTL_MS) {
+                    emptyList()
+                } else {
+                    snapshot.items
+                }
+            }.getOrElse { exception ->
+                Logger.w(
+                    messageString = "The cached home feed could not be read",
+                    throwable = exception
+                )
+                emptyList()
+            }
+        }
+
+    override suspend fun cacheHomeFeed(serviceId: Int, items: List<ContentItem>) =
+        withContext(Dispatchers.IO) {
+            if (items.isEmpty()) return@withContext
+            runCatching {
+                synchronized(homeFeedCacheLock) {
+                    val directory = File(DesktopPaths.cacheDir(), "home-feed").apply { mkdirs() }
+                    val file = File(directory, "$serviceId.json")
+                    val temporary = File(directory, "$serviceId.json.tmp")
+                    val snapshot = HomeFeedSnapshot(
+                        serviceId = serviceId,
+                        savedAtMs = System.currentTimeMillis(),
+                        items = items.take(HOME_FEED_CACHE_ITEMS)
+                    )
+                    temporary.writeText(homeFeedJson.encodeToString(snapshot))
+                    Files.move(
+                        temporary.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            }.onFailure { exception ->
+                // The feed cache is an optimisation, never a reason to disturb the feed.
+                Logger.w(
+                    messageString = "The home feed could not be cached",
+                    throwable = exception
+                )
+            }
+        }
 
     private suspend fun rawKioskPage(
         serviceId: Int,
@@ -1559,3 +1620,34 @@ private fun org.schabi.newpipe.extractor.stream.AudioStream.toMediaStream(): Med
 }
 
 actual fun createContentRepository(): ContentRepository = ExtractorContentRepository()
+
+/**
+ * How many feed entries the disk cache keeps. The home screen can grow its feed to 300 entries
+ * while scrolling, but the first screens are what make a start feel instant; a small snapshot
+ * keeps the cache read cheap and the restore immediate.
+ */
+private const val HOME_FEED_CACHE_ITEMS = 80
+
+/**
+ * How long a restored feed is trusted. Older snapshots are ignored, so a long absence does not
+ * greet the user with stale recommendations before the fresh kiosk arrives.
+ */
+private const val HOME_FEED_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
+/** Serialises the feed cache writers; reads rely on the atomic rename below. */
+private val homeFeedCacheLock = Any()
+
+private val homeFeedJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+@Serializable
+private data class HomeFeedSnapshot(
+    val serviceId: Int,
+    val savedAtMs: Long,
+    val items: List<ContentItem>
+)
+
+private fun homeFeedFile(serviceId: Int): File =
+    File(File(DesktopPaths.cacheDir(), "home-feed"), "$serviceId.json")

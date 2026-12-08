@@ -79,12 +79,13 @@ object SabrMediaServer {
     private var freshExtractionFailures = 0
 
     /**
-     * The bytes collected before the response starts: warming a SABR session up takes the
-     * engine several seconds of YouTube round trips, so the exchange only answers once enough
-     * media is in hand — from then on the stream pours at LAN speed and the player never sees
-     * the slow start.
+     * The bytes collected before the response starts. The player buffers the stream itself, so
+     * waiting for the old 1.5 MB made a slow YouTube route look dead for tens of seconds before
+     * libVLC even received the response headers. One media segment (roughly 128 KB here) is
+     * enough to prove that the session is healthy; from then on the relay streams continuously
+     * and the player's own cache absorbs the SABR pacing.
      */
-    private const val PRE_BUFFER_BYTES = 1_500_000L
+    private const val PRE_BUFFER_BYTES = 128 * 1024L
 
     /**
      * Returns a local media url that plays [format] out of the SABR stream described by

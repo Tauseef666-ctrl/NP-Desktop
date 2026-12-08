@@ -94,6 +94,9 @@ class HomeViewModel(
     /** Distinguishes the current feed build from cancelled stale ones in state teardown. */
     private var feedGeneration = 0
 
+    /** The last feed persisted to the disk cache, so repeated history ticks do not rewrite it. */
+    private var lastCachedFeedKey: String? = null
+
     /**
      * The recommendations already fetched per watched video url, kept for the whole session:
      * a feed rebuild after watching something new only fetches the recommendations of the
@@ -107,6 +110,7 @@ class HomeViewModel(
         if (services.none { it.id == _serviceId.value }) {
             services.firstOrNull()?.let { _serviceId.value = it.id }
         }
+        restoreCachedFeed(_serviceId.value)
         refreshKiosks()
 
         viewModelScope.launch {
@@ -134,9 +138,39 @@ class HomeViewModel(
         feedSearchItems = emptyList()
         feedRelatedKey = null
         feedRelatedOfWatched = emptyList()
+        lastCachedFeedKey = null
         kioskPage = 0
         _canLoadMore.value = true
+        restoreCachedFeed(id)
         refreshKiosks()
+    }
+
+    /**
+     * Shows the feed of the previous session immediately, before any network request completes.
+     * The fresh kiosk response replaces it as soon as it arrives.
+     */
+    private fun restoreCachedFeed(serviceId: Int) {
+        viewModelScope.launch {
+            val cached = try {
+                repository.cachedHomeFeed(serviceId)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Logger.w(
+                    messageString = "The cached home feed could not be restored",
+                    throwable = exception
+                )
+                emptyList()
+            }
+            if (cached.isEmpty() || serviceId != _serviceId.value || _feed.value.isNotEmpty()) {
+                return@launch
+            }
+            feedPool = cached
+            _feed.value = cached.take(FEED_LIMIT)
+            Logger.i(
+                messageString = "Restored the home feed from cache (${cached.size} items)"
+            )
+        }
     }
 
     /**
@@ -257,26 +291,48 @@ class HomeViewModel(
         loadJob = viewModelScope.launch {
             var lastError: Throwable? = null
             var loaded: ServiceKiosk? = null
+            val candidates = kiosks.take(MAX_KIOSK_ATTEMPTS)
 
-            for (kiosk in kiosks.take(MAX_KIOSK_ATTEMPTS)) {
+            // Fetch the candidate kiosks in parallel but consume them in preference order. A
+            // broken first kiosk used to cost its full timeout before the next one was even
+            // requested; now the fallback has often finished by the time the first one fails.
+            coroutineScope {
+                val attempts = candidates.map { kiosk ->
+                    kiosk to async {
+                        try {
+                            Result.success(repository.kiosk(_serviceId.value, kiosk.id))
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (exception: Exception) {
+                            Logger.w(
+                                messageString = "Kiosk '${kiosk.id}' could not be loaded",
+                                throwable = exception
+                            )
+                            Result.failure<List<ContentItem>>(exception)
+                        }
+                    }
+                }
                 try {
-                    val items = repository.kiosk(_serviceId.value, kiosk.id)
-                    if (generation != loadGeneration) return@launch
-                    Logger.i(messageString = "Loaded ${items.size} items from kiosk '${kiosk.id}'")
-                    loaded = kiosk
-                    _items.value = items
-                    rebuildFeed()
-                    lastError = null
-                    break
-                } catch (exception: CancellationException) {
-                    throw exception
-                } catch (exception: Exception) {
-                    if (generation != loadGeneration) return@launch
-                    Logger.w(
-                        messageString = "Kiosk '${kiosk.id}' could not be loaded",
-                        throwable = exception
-                    )
-                    lastError = exception
+                    for ((kiosk, attempt) in attempts) {
+                        val result = attempt.await()
+                        if (generation != loadGeneration) break
+                        if (result.isSuccess) {
+                            val items = result.getOrThrow()
+                            Logger.i(
+                                messageString = "Loaded ${items.size} items from kiosk '${kiosk.id}'"
+                            )
+                            loaded = kiosk
+                            _items.value = items
+                            rebuildFeed()
+                            lastError = null
+                            break
+                        }
+                        lastError = result.exceptionOrNull() ?: lastError
+                    }
+                } finally {
+                    // The kiosks that lost the race must not keep downloading in the
+                    // background when the screen already shows another list.
+                    attempts.forEach { (_, attempt) -> attempt.cancel() }
                 }
             }
 
@@ -304,6 +360,7 @@ class HomeViewModel(
         _feed.value = (watched.take(RECENT_WATCHED) + feedPool.shuffled())
             .distinctBy { it.url }
             .take(FEED_LIMIT)
+        cacheFeed(_serviceId.value, _feed.value)
     }
 
     /**
@@ -325,7 +382,9 @@ class HomeViewModel(
         val relatedKey = watched.take(RELATED_VIDEOS_PER_FEED).joinToString("|") { it.url }
 
         if (kioskItems.isEmpty() && watched.isEmpty()) {
-            _feed.value = emptyList()
+            // The kiosk has not arrived yet. A feed restored from the disk cache stays on
+            // screen until the fresh content replaces it; clearing it here would flash the
+            // home screen empty on every start with no watch history.
             return
         }
 
@@ -462,6 +521,29 @@ class HomeViewModel(
         _feed.value = (watched.take(RECENT_WATCHED) + recommendations)
             .distinctBy { it.url }
             .take(FEED_LIMIT)
+        cacheFeed(_serviceId.value, _feed.value)
+    }
+
+    /**
+     * Persists the visible feed for the next start. The key check keeps the five-second history
+     * ticker from rewriting the same file while a video is playing.
+     */
+    private fun cacheFeed(serviceId: Int, items: List<ContentItem>) {
+        if (items.isEmpty()) return
+        // The key ignores metadata that changes with playback progress (the resume position)
+        // and the order, because the feed is reshuffled on every rebuild. Only a different set
+        // of videos is worth rewriting the snapshot for, so the five-second history ticker
+        // does not hammer the disk while a video plays.
+        var urlHash = 0
+        for (item in items) {
+            urlHash = urlHash xor item.url.hashCode()
+        }
+        val key = "${items.size}:$urlHash"
+        if (key == lastCachedFeedKey) return
+        lastCachedFeedKey = key
+        viewModelScope.launch {
+            runCatching { repository.cacheHomeFeed(serviceId, items) }
+        }
     }
 
     /**
@@ -493,6 +575,7 @@ class HomeViewModel(
 
         feedPool = (feedPool + fresh).distinctBy { it.url }
         _feed.value = (_feed.value + fresh.shuffled()).take(FEED_LIMIT)
+        cacheFeed(_serviceId.value, _feed.value)
     }
 
     companion object {

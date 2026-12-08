@@ -198,7 +198,7 @@ fun HomeScreen(
             HorizontalDivider(modifier = Modifier.padding(top = Spacing.sm))
 
             when {
-                error != null -> Message(
+                error != null && feed.isEmpty() && items.isEmpty() -> Message(
                     text = error!!,
                     modifier = Modifier.fillMaxSize()
                 )

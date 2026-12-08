@@ -78,6 +78,20 @@ interface ContentRepository {
     ): List<ContentItem>
 
     /**
+     * The home feed that was shown when the app was closed last, so that the home screen can
+     * render content immediately while the network requests are still running.
+     *
+     * The default implementation keeps nothing; platforms with a writable cache override it.
+     */
+    suspend fun cachedHomeFeed(serviceId: Int): List<ContentItem> = emptyList()
+
+    /**
+     * Stores the home feed for [cachedHomeFeed]. Implementations must treat this as a cache:
+     * a write failure is harmless and must never interrupt the feed.
+     */
+    suspend fun cacheHomeFeed(serviceId: Int, items: List<ContentItem>) = Unit
+
+    /**
      * Loads the metadata and the stream list of a single stream.
      */
     suspend fun streamDetails(serviceId: Int, url: String): StreamDetails
