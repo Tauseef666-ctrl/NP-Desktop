@@ -15,10 +15,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingDialog
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogState
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
@@ -65,6 +69,7 @@ import javax.imageio.ImageIO
 /**
  * Entry point for compose-related UI components on Desktop
  */
+@OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     // Everything the app logs (extractor refusals, player errors, the updater) is written into
     // `%APPDATA%\NP-Desktop\logs\npdesktop.log`, so failures of the installed build can be
@@ -287,21 +292,37 @@ fun main() {
     val popup by PopupPlayer.state.collectAsState()
 
     popup?.let { state ->
-        val popupState = remember { popupWindowState() }
-        Window(
+        // A dialog window is floated by tiling compositors (Hyprland, GNOME, KDE) instead of
+        // being added to the tiling layout like a regular application window. On X11 the type
+        // is set explicitly as well: a dialog without an owner is otherwise announced as a
+        // normal window, which Hyprland tiles even though it is a JDialog.
+        val popupState = remember { popupDialogState() }
+        SwingDialog(
             onCloseRequest = {
                 // Closing the popup returns the video to the main player with the playback
                 // running: the shared controller keeps playing, only the extra window goes.
-                persistPopupWindowState(popupState)
+                persistPopupDialogState(popupState)
                 PopupPlayer.close()
             },
             title = state.title.ifEmpty { "NP Desktop" },
             state = popupState,
+            resizable = true,
             alwaysOnTop = true,
+            modalityType = java.awt.Dialog.ModalityType.MODELESS,
+            init = { dialog ->
+                // UTILITY is floated by Hyprland (and other X11 tiling window managers) while
+                // keeping the window decorated and focusable. Windows and macOS keep their
+                // normal dialog chrome.
+                if (System.getProperty("os.name").orEmpty().lowercase().contains("linux")) {
+                    runCatching { dialog.type = java.awt.Window.Type.UTILITY }
+                }
+            },
         ) {
             val popupAwt = window
             SideEffect {
                 windowIcon?.let { popupAwt.setIconImage(it) }
+                // The dialog floats above the other windows and is not tiled by the compositor.
+                popupAwt.isAlwaysOnTop = true
                 // The popup title bar carries the running video name; apply the dark chrome
                 // directly on the window so unicode titles cannot break the lookup.
                 applyDarkTitlebarToWindow(popupAwt)
@@ -326,7 +347,12 @@ fun main() {
                     }
                 }
                 popupAwt.addComponentListener(listener)
-                onDispose { popupAwt.removeComponentListener(listener) }
+                onDispose {
+                    popupAwt.removeComponentListener(listener)
+                    // The compositor may move the dialog without closing it through the close
+                    // button (a workspace switch, for example); keep the last geometry.
+                    persistPopupDialogState(popupState)
+                }
             }
             val readyController = controller
             if (readyController == null) {
@@ -358,26 +384,21 @@ fun main() {
 }
 
 /**
- * A window state for the popup player built from the geometry the user last left the window at,
- * so the next popup opens on the same place with the same size.
+ * The state of the popup player dialog, built from the geometry the user last left it at, so the
+ * next popup opens on the same place with the same size.
  */
-private fun popupWindowState(): WindowState {
+private fun popupDialogState(): DialogState {
     val bounds = loadPopupWindowBounds()
     val onScreen = bounds?.hasPosition == true && bounds.x >= -10_000f && bounds.y >= -10_000f &&
         runCatching {
             val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
             bounds.x < screen.width - 80f && bounds.y < screen.height - 80f
         }.getOrDefault(false)
-    return WindowState(
-        placement = if (bounds?.maximized == true) {
-            WindowPlacement.Maximized
+    return DialogState(
+        position = if (onScreen) {
+            WindowPosition(Dp(bounds!!.x), Dp(bounds.y))
         } else {
-            WindowPlacement.Floating
-        },
-        position = if (onScreen && bounds != null) {
-            WindowPosition(Dp(bounds.x), Dp(bounds.y))
-        } else {
-            WindowPosition.PlatformDefault
+            WindowPosition(Alignment.Center)
         },
         size = DpSize(
             Dp(bounds?.width?.takeIf { it > 80f } ?: 720f),
@@ -387,27 +408,23 @@ private fun popupWindowState(): WindowState {
 }
 
 /**
- * Writes the current geometry of the popup window state into the desktop settings.
+ * Writes the current geometry of the popup dialog into the desktop settings.
  */
-private fun persistPopupWindowState(state: WindowState) {
-    runCatching { savePopupWindowBounds(popupBoundsOf(state)) }
-}
-
-/**
- * The persisted geometry of [state]; captured on the UI thread so the background writer never
- * reads Compose window state off the composition thread.
- */
-private fun popupBoundsOf(state: WindowState): PopupWindowBounds {
-    val size = state.size
-    val position = state.position
-    return PopupWindowBounds(
-        x = if (position.isSpecified) position.x.value else 0f,
-        y = if (position.isSpecified) position.y.value else 0f,
-        width = size.width.value,
-        height = size.height.value,
-        maximized = state.placement == WindowPlacement.Maximized,
-        hasPosition = position.isSpecified
-    )
+private fun persistPopupDialogState(state: DialogState) {
+    runCatching {
+        val position = state.position
+        val size = state.size
+        savePopupWindowBounds(
+            PopupWindowBounds(
+                x = if (position.isSpecified) position.x.value else 0f,
+                y = if (position.isSpecified) position.y.value else 0f,
+                width = size.width.value,
+                height = size.height.value,
+                maximized = false,
+                hasPosition = position.isSpecified
+            )
+        )
+    }
 }
 
 /**
@@ -419,14 +436,23 @@ private val popupGeometryWriter = java.util.concurrent.Executors.newSingleThread
 }
 
 /**
- * Throttled geometry saver for the popup window: at most one write per second while the user
+ * Throttled geometry saver for the popup dialog: at most one write per second while the user
  * moves or resizes, so dragging stays smooth while every resting position is stored.
  */
-private fun saveThrottled(state: WindowState, lastSaved: LongArray) {
+private fun saveThrottled(state: DialogState, lastSaved: LongArray) {
     val now = System.currentTimeMillis()
     if (now - lastSaved[0] >= 800L) {
         lastSaved[0] = now
-        val bounds = popupBoundsOf(state)
+        val position = state.position
+        val size = state.size
+        val bounds = PopupWindowBounds(
+            x = if (position.isSpecified) position.x.value else 0f,
+            y = if (position.isSpecified) position.y.value else 0f,
+            width = size.width.value,
+            height = size.height.value,
+            maximized = false,
+            hasPosition = position.isSpecified
+        )
         popupGeometryWriter.execute { runCatching { savePopupWindowBounds(bounds) } }
     }
 }
