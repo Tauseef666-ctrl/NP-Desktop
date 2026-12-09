@@ -45,7 +45,7 @@ leakcanaryVersion = "1.0.0"
 lifecycle = "2.11.0"
 localbroadcastmanager = "1.1.0"
 markwon = "4.6.2"
-material = "1.11.0" # TODO: update to newer version after bug is fixed. See https://github.com/TeamNewPipe/NewPipe/pull/13018
+material = "1.14.0" # TODO: update to newer version after bug is fixed. See https://github.com/TeamNewPipe/NewPipe/pull/13018
 # Material3 must stay binary compatible with the compose foundation that is on the classpath.
 # Material3 1.11.x is built against foundation 1.11.x and fails at runtime with
 # "AbstractMethodError: ... CustomStyle.applyStyle" once foundation 1.12 is used.
