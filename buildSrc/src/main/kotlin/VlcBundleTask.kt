@@ -105,7 +105,7 @@ abstract class VlcBundleTask : DefaultTask() {
             // The version marker must be the first entry: the locator reads it without
             // unpacking the whole archive.
             val files = source.walkTopDown()
-                .filter { it.isFile }
+                .filter { it.isFile && it.length() > 0 }
                 .sortedBy { file ->
                     val relative = source.toPath().relativize(file.toPath()).toString()
                     if (relative == "bundle-version.txt") "" else relative
@@ -116,7 +116,14 @@ abstract class VlcBundleTask : DefaultTask() {
                 entry.time = file.lastModified()
                 entry.size = file.length()
                 zip.putNextEntry(entry)
-                file.inputStream().use { it.copyTo(zip) }
+                file.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        zip.write(buffer, 0, read)
+                    }
+                }
                 zip.closeEntry()
             }
         }

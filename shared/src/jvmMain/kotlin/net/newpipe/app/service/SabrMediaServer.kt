@@ -390,6 +390,8 @@ object SabrMediaServer {
                             // connection can stay open through a long retry tail, but the
                             // playback controller needs the health signal immediately (a fresh
                             // quality pick must fall back instantly instead of dead-loading).
+                            // lgtm[java/constant-comparison] mediaBytes is updated by the
+                            // requestOnce segment callback, which the query does not model.
                             if (mediaBytes <= 0L) {
                                 markVideoWalled(videoKeyOf(key))
                             }
@@ -403,6 +405,8 @@ object SabrMediaServer {
                         // last frame for the whole retry budget, so such a session ends the
                         // connection at once; the fresh-extraction rescue takes over and
                         // the connection ends in a visible 502 for the controller.
+                        // lgtm[java/constant-comparison] mediaBytes is updated by the
+                        // requestOnce segment callback, which the query does not model.
                         if (result.segmentCount == 0 && mediaBytes <= 0L) {
                             Logger.i(
                                 messageString = "The SABR session of '$key' served no media; " +
@@ -422,6 +426,8 @@ object SabrMediaServer {
                             // generation.
                             val reachedEnd = timeline != null &&
                                 lastSequence >= timeline!!.endSequence &&
+                                // lgtm[java/constant-comparison] lastSequence is updated by
+                                // the requestOnce segment callback, which the query does not model.
                                 lastSequence > 0
                             if (reachedEnd || emptyRounds >= MAX_EMPTY_ROUNDS) break
                             emptyRounds++

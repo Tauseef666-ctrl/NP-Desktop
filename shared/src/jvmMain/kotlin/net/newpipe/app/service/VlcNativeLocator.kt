@@ -239,23 +239,22 @@ object VlcNativeLocator {
      * Copies the zip archive stream into the given directory.
      */
     private fun unzip(input: InputStream, destination: File) {
+        val destinationRoot = destination.canonicalFile.toPath()
         input.buffered().use { buffered ->
             ZipInputStream(buffered).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
 
                     if (!entry.isDirectory) {
-                        val entryFile = File(destination, entry.name)
-                        // Normalise the path, so that entries cannot escape the
-                        // extraction directory.
-                        if (!entryFile.canonicalPath.startsWith(destination.canonicalPath + File.separator) &&
-                            !entryFile.canonicalPath.equals(destination.canonicalPath, ignoreCase = true)
-                        ) {
+                        // Resolve the entry inside the extraction directory and reject every
+                        // path that escapes it (`../`, absolute paths, drive letters, ...).
+                        val entryPath = destinationRoot.resolve(entry.name).normalize()
+                        if (!entryPath.startsWith(destinationRoot)) {
                             zip.closeEntry()
                             continue
                         }
-                        val parent = entryFile.parentFile
-                        parent?.mkdirs()
+                        val entryFile = entryPath.toFile()
+                        entryFile.parentFile?.mkdirs()
                         FileOutputStream(entryFile).use { output -> zip.copyTo(output) }
                         entryFile.setLastModified(entry.time)
                     }

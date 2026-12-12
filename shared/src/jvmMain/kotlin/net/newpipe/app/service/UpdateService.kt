@@ -538,6 +538,41 @@ object UpdateService {
     }
 
     /**
+     * Resolves [command] against the platform's executable directories and returns its absolute
+     * path. Starting a bare command name would let the process search `PATH`, which an attacker
+     * who can prepend a directory to it controls.
+     */
+    private fun resolveExecutable(command: String): String {
+        val names = if (osName.startsWith("windows")) {
+            listOf("$command.exe", command)
+        } else {
+            listOf(command)
+        }
+        val directories = buildList {
+            System.getenv("PATH").orEmpty()
+                .split(File.pathSeparatorChar)
+                .filter { it.isNotBlank() }
+                .forEach { add(File(it)) }
+            if (osName.startsWith("windows")) {
+                System.getenv("SystemRoot")?.takeIf { it.isNotBlank() }?.let { root ->
+                    add(File(root, "System32"))
+                    add(File(root, "System32/WindowsPowerShell/v1.0"))
+                }
+            } else {
+                add(File("/usr/bin"))
+                add(File("/bin"))
+            }
+        }
+        for (directory in directories) {
+            for (name in names) {
+                val candidate = File(directory, name)
+                if (candidate.isFile && candidate.canExecute()) return candidate.absolutePath
+            }
+        }
+        throw IOException("The command '$command' was not found")
+    }
+
+    /**
      * Runs the downloaded MSI elevated through `msiexec` in quiet mode with the final success
      * dialog (`/qn+`): Windows asks for confirmation with the User Account Control prompt, and a
      * declined prompt makes the PowerShell layer exit with a failure code.
@@ -545,7 +580,7 @@ object UpdateService {
     private fun launchWindowsInstaller(installer: File) {
         val path = installer.absolutePath.replace("'", "")
         val script = "Start-Process msiexec -ArgumentList '/i','$path','/qn+','/norestart' -Verb RunAs"
-        val process = ProcessBuilder("powershell", "-NoProfile", "-Command", script)
+        val process = ProcessBuilder(resolveExecutable("powershell"), "-NoProfile", "-Command", script)
             .redirectErrorStream(true)
             .start()
         val output = StringBuilder()
@@ -573,7 +608,7 @@ object UpdateService {
      */
     private fun launchLinuxInstaller(installer: File) {
         val opened = runCatching {
-            val process = ProcessBuilder("xdg-open", installer.absolutePath)
+            val process = ProcessBuilder(resolveExecutable("xdg-open"), installer.absolutePath)
                 .redirectErrorStream(true)
                 .start()
             val output = StringBuilder()
@@ -589,7 +624,7 @@ object UpdateService {
         }.getOrDefault(false)
         if (opened) return
 
-        val process = ProcessBuilder("pkexec", "dpkg", "-i", installer.absolutePath)
+        val process = ProcessBuilder(resolveExecutable("pkexec"), "dpkg", "-i", installer.absolutePath)
             .redirectErrorStream(true)
             .start()
         val output = StringBuilder()
@@ -635,7 +670,7 @@ object UpdateService {
             )
         }
 
-        val extract = ProcessBuilder("tar", "-xzf", archive.absolutePath, "-C", staged.absolutePath)
+        val extract = ProcessBuilder(resolveExecutable("tar"), "-xzf", archive.absolutePath, "-C", staged.absolutePath)
             .redirectErrorStream(true)
             .start()
         val output = StringBuilder()

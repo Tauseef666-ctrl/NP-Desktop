@@ -111,7 +111,9 @@ object AppFileLogger {
             if (previous.isFile) {
                 previous.delete()
             }
-            target.renameTo(previous)
+            if (!target.renameTo(previous) && !target.delete()) {
+                Logger.w(messageString = "Could not rotate the log file $target")
+            }
         } catch (_: Throwable) {
         }
     }

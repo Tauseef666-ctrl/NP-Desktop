@@ -217,7 +217,7 @@ fun main() {
                     // The window must never stay iconified after the transition. A window
                     // restored from that state keeps the minimized frame rectangle, which is
                     // exactly the "window disappeared after F11" failure.
-                    if (window.extendedState and Frame.ICONIFIED != 0) {
+                    if ((window.extendedState and Frame.ICONIFIED) != 0) {
                         window.extendedState = Frame.NORMAL
                     }
                     windowState.isMinimized = false

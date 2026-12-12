@@ -188,6 +188,8 @@ object YtSession {
      * `SAPISIDHASH` requires SHA-1, so a stronger algorithm is not applicable here.
      */
     private fun sha1Hex(value: String): String {
+        // lgtm[java/potentially-weak-cryptographic-algorithm] YouTube's SAPISIDHASH protocol
+        // requires SHA-1; no stronger algorithm is accepted.
         val digest = java.security.MessageDigest.getInstance("SHA-1")
             .digest(value.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { byte -> "%02x".format(byte) }

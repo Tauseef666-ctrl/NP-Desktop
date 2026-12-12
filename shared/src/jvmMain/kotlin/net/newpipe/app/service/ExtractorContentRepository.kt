@@ -541,7 +541,7 @@ class ExtractorContentRepository(
                 lastFailure = attemptFailure
             }
         }
-        val mwebDetails = retryKidsExtractionWithMwebClient(serviceId, url, lastFailure)
+        val mwebDetails = retryKidsExtractionWithMwebClient(serviceId, url)
         if (mwebDetails != null) {
             return mwebDetails
         }
@@ -575,10 +575,8 @@ class ExtractorContentRepository(
      */
     private fun retryKidsExtractionWithMwebClient(
         serviceId: Int,
-        url: String,
-        original: Exception
+        url: String
     ): StreamDetails? {
-        var lastFailure = original
         for (attempt in 1..KIDS_MWEB_ATTEMPTS) {
             if (attempt > 1) {
                 Thread.sleep(KIDS_RETRY_DELAY_MS)
@@ -596,7 +594,6 @@ class ExtractorContentRepository(
                 if (!isKidsUnplayable(attemptFailure, url)) {
                     throw attemptFailure
                 }
-                lastFailure = attemptFailure
             }
         }
         return null
@@ -623,15 +620,14 @@ class ExtractorContentRepository(
                 .mapNotNull { it.toMediaStream() },
             audioStreams = info.audioStreams.mapNotNull { it.toMediaStream() },
             subtitles = info.subtitles.mapNotNull {
-                val subtitleUrl = @Suppress("DEPRECATION") it.url ?: return@mapNotNull null
+                val subtitleUrl = it.content ?: return@mapNotNull null
                 SubtitleTrack(
                     url = subtitleUrl,
                     name = it.displayLanguageName.orEmpty(),
                     languageTag = it.languageTag
                 )
             },
-            relatedItems =
-                @Suppress("DEPRECATION") info.relatedStreams.mapNotNull { it.toContentItem() }
+            relatedItems = info.relatedItems.mapNotNull { it.toContentItem() }
         )
 
     /**
@@ -1578,15 +1574,15 @@ private fun org.schabi.newpipe.extractor.stream.VideoStream.toMediaStream(): Med
                 ?: return null
             SabrMediaServer.urlFor(sabrInfo, format)
         }
-        else -> @Suppress("DEPRECATION") url ?: return null
+        else -> content ?: return null
     }
     return MediaStream(
         url = streamUrl,
         formatId = itag.toString(),
-        quality = @Suppress("DEPRECATION") resolution,
+        quality = getResolution(),
         codec = codec.orEmpty(),
         bitrate = bitrate,
-        isVideoOnly = @Suppress("DEPRECATION") isVideoOnly,
+        isVideoOnly = isVideoOnly(),
         width = width.takeIf { it > 0 },
         height = height.takeIf { it > 0 },
         fps = fps.takeIf { it > 0 }
@@ -1606,7 +1602,7 @@ private fun org.schabi.newpipe.extractor.stream.AudioStream.toMediaStream(): Med
                 ?: return null
             SabrMediaServer.urlFor(sabrInfo, format)
         }
-        else -> @Suppress("DEPRECATION") url ?: return null
+        else -> content ?: return null
     }
     return MediaStream(
         url = streamUrl,

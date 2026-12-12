@@ -13,15 +13,17 @@ updates:
         patterns:
           - "org.jetbrains.compose*"
           - "androidx.compose*"
+    # The Koin compiler plugin 1.2.1 only supports Kotlin up to 2.4.x. A Kotlin 2.5 bump
+    # fails every compilation with a NoSuchMethodError in the IR plugin API, so let the
+    # minor and major upgrades wait until Koin ships a matching adapter.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin*"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
-
-  - package-ecosystem: "docker"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3

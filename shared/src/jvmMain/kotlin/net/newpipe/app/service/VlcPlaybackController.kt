@@ -1665,7 +1665,7 @@ class VlcPlaybackController : PlaybackController, VideoFrameProvider {
         /**
          * Rounds a dimension to an even number, because chroma conversion works with pairs.
          */
-        private fun even(value: Int): Int = if (value and 1 == 1) value - 1 else value
+        private fun even(value: Int): Int = if ((value and 1) == 1) value - 1 else value
 
         /**
          * Chooses the dimensions of the frame buffer for a video of the given size.
