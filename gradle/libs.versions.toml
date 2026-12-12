@@ -95,7 +95,7 @@ viewpager2 = "1.1.0"
 # vlcj-natives 4.8.3 bindings are compatible with the stable libVLC 3.0.21 release.
 vlcj = "4.11.0"
 webkit = "1.15.0" # New versions require minSdk 24
-work = "2.11.2" # New versions require minSdk 24
+work = "2.12.0" # New versions require minSdk 24
 
 [libraries]
 acra-core = { module = "ch.acra:acra-core", version.ref = "acra" }
