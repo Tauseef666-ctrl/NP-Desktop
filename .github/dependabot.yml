@@ -21,6 +21,17 @@ updates:
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
+      # Compose 1.13 removed the ExposedDropdownMenu API this UI still uses and its Material3
+      # pairing needs a migration. Keep patch updates and take the minor bump together with
+      # that migration instead of failing every Dependabot run.
+      - dependency-name: "org.jetbrains.compose*"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
+      - dependency-name: "androidx.compose*"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"
