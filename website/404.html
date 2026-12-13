@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found | NP Desktop</title>
+  <meta name="robots" content="noindex, follow">
+  <meta name="theme-color" content="#080606">
+  <link rel="icon" href="/NP-Desktop/assets/favicon.svg" type="image/svg+xml">
+  <style>
+    @font-face {
+      font-family: "Space Grotesk";
+      src: url("/NP-Desktop/assets/fonts/space-grotesk-latin.woff2") format("woff2");
+      font-weight: 400 700;
+      font-display: swap;
+    }
+
+    @font-face {
+      font-family: "Inter";
+      src: url("/NP-Desktop/assets/fonts/inter-latin.woff2") format("woff2");
+      font-weight: 400 700;
+      font-display: swap;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: 32px;
+      font-family: "Inter", system-ui, -apple-system, sans-serif;
+      color: #f7efed;
+      background:
+        radial-gradient(760px 520px at 82% -10%, rgba(255, 45, 32, 0.2), transparent 62%),
+        radial-gradient(620px 460px at 0% 100%, rgba(225, 195, 140, 0.07), transparent 60%),
+        #080606;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .panel {
+      width: min(620px, 100%);
+      padding: clamp(30px, 6vw, 54px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 26px;
+      background: linear-gradient(150deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 34px 80px rgba(0, 0, 0, 0.4);
+      backdrop-filter: blur(18px);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 34px;
+      color: #f7efed;
+      font-family: "Space Grotesk", system-ui, sans-serif;
+      font-size: 0.95rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      text-decoration: none;
+    }
+
+    .brand img {
+      width: 32px;
+      height: 32px;
+    }
+
+    .code {
+      margin: 0;
+      color: #ff8a80;
+      font-family: "Space Grotesk", system-ui, sans-serif;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.19em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 12px 0 16px;
+      font-family: "Space Grotesk", system-ui, sans-serif;
+      font-size: clamp(2.1rem, 6vw, 3rem);
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: -0.045em;
+    }
+
+    p {
+      max-width: 440px;
+      margin: 0 0 28px;
+      color: #b9aaa7;
+      font-size: 0.92rem;
+      line-height: 1.7;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 46px;
+      padding: 12px 18px;
+      border: 1px solid transparent;
+      border-radius: 13px;
+      color: #fff;
+      font-size: 0.85rem;
+      font-weight: 650;
+      text-decoration: none;
+      transition: transform 0.2s ease, background 0.2s ease;
+    }
+
+    .btn:hover {
+      transform: translateY(-2px);
+    }
+
+    .btn-primary {
+      background: linear-gradient(180deg, #ff6a5e, #ec1b10 54%, #a80000);
+      border-color: rgba(255, 255, 255, 0.16);
+      box-shadow: 0 14px 32px rgba(210, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+    }
+
+    .btn-glass {
+      background: rgba(255, 255, 255, 0.055);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+
+    .btn svg {
+      width: 17px;
+      height: 17px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    :focus-visible {
+      outline: 2px solid #ff8a80;
+      outline-offset: 3px;
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <a class="brand" href="/NP-Desktop/">
+      <img src="/NP-Desktop/assets/logo.svg" alt="" width="32" height="32">
+      NP Desktop
+    </a>
+    <p class="code">Error 404</p>
+    <h1>This page wandered off.</h1>
+    <p>The link is broken or the page moved. The downloads and the rest of the site are still right where you left them.</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="/NP-Desktop/#download">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        Download NP Desktop
+      </a>
+      <a class="btn btn-glass" href="/NP-Desktop/">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6-6 6 6 6M5 12h14"/></svg>
+        Back to home
+      </a>
+    </div>
+  </main>
+</body>
+</html>

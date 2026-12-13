@@ -7,9 +7,14 @@
 <h3 align="center">A free and open-source streaming client for Windows, Linux, and Android TV</h3>
 
 <p align="center">
+  <a href="https://tauseef666-ctrl.github.io/NP-Desktop/"><img src="https://img.shields.io/badge/website-tauseef666--ctrl.github.io%2FNP--Desktop-ff3b30.svg" alt="Website"></a>
   <a href="https://github.com/Tauseef666-ctrl/NP-Desktop/releases"><img src="https://img.shields.io/github/v/release/Tauseef666-ctrl/NP-Desktop?label=release&sort=semver" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-lightgrey.svg" alt="Platform: Windows | Linux | Android">
+</p>
+
+<p align="center">
+  <a href="https://tauseef666-ctrl.github.io/NP-Desktop/#download"><strong>Download NP Desktop →</strong></a>
 </p>
 
 <p align="center">
@@ -18,7 +23,7 @@
 
 ## What is NP Desktop?
 
-**NP Desktop** is a free, libre, lightweight streaming client for Windows and Android TV, built as a rebuilt fork of [NewPipe](https://github.com/TeamNewPipe/NewPipe). It plays video and audio from YouTube and other supported services without ads, without tracking, and without requiring a Google account — your subscriptions, history, and preferences stay on your own machine. The desktop experience is built with Kotlin Multiplatform and Compose Desktop, with playback handled by libVLC/VLCJ and content extraction handled by a fork of NewPipe-Extractor ([PipePipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)).
+**NP Desktop** is a free, libre, lightweight streaming client for Windows, Linux, and Android TV, built as a rebuilt fork of [NewPipe](https://github.com/TeamNewPipe/NewPipe). It plays video and audio from YouTube and other supported services without ads, without tracking, and without requiring a Google account — your subscriptions, history, and preferences stay on your own machine. The desktop experience is built with Kotlin Multiplatform and Compose Desktop, with playback handled by libVLC/VLCJ and content extraction handled by a fork of NewPipe-Extractor ([PipePipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)).
 
 > This project is not affiliated with, endorsed by, or connected to the official NewPipe team. All credit for the original idea, extractor, and core goes to the [NewPipe](https://github.com/TeamNewPipe/NewPipe) project and its contributors.
 
@@ -107,7 +112,17 @@ A few of the problems this project solves that go beyond wrapping a media player
 
 ## Installation
 
-Download the latest installer from the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page — `.msi` for Windows, `.deb` for Debian/Ubuntu, the portable `linux-x64.tar.gz` for every other Linux distribution, a `.flatpak` bundle for a sandboxed install, or an Android APK. The desktop packages bundle their own JRE and playback runtime, so VLC and Java are **not** separate prerequisites. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app (install the newer Flatpak bundle to update a sandboxed install).
+Download the latest installer from the [official website](https://tauseef666-ctrl.github.io/NP-Desktop/#download) or the [Releases](https://github.com/Tauseef666-ctrl/NP-Desktop/releases) page. The desktop packages bundle their own JRE and playback runtime, so VLC and Java are **not** separate prerequisites. SHA-256 checksums are published alongside each release, and the desktop builds update themselves in-app (install the newer Flatpak bundle to update a sandboxed install).
+
+| Platform | Direct download | Size |
+| --- | --- | --- |
+| Windows 10/11 (x64) | [`NP-Desktop-0.26.0.msi`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/NP-Desktop-0.26.0.msi) | 222 MB |
+| Debian / Ubuntu (amd64) | [`np-desktop_0.26.0_amd64.deb`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/np-desktop_0.26.0_amd64.deb) | 191 MB |
+| Portable Linux (x64) | [`np-desktop-0.26.0-linux-x64.tar.gz`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/np-desktop-0.26.0-linux-x64.tar.gz) | 214 MB |
+| Flatpak bundle (x64) | [`np-desktop-0.26.0-x86_64.flatpak`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/np-desktop-0.26.0-x86_64.flatpak) | 186 MB |
+| Android / Android TV | [`NewPipe_v0.26.0.apk`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/NewPipe_v0.26.0.apk) | 17 MB |
+
+Checksums: [Windows](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-windows-sha256.txt) · [Linux](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-linux-sha256.txt) · [APK](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-apk-sha256.txt)
 
 Step-by-step instructions, including how to handle the Windows SmartScreen warning for unsigned installers, are in [INSTALL.md](INSTALL.md).
 

@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+# Screenshots and fonts are part of the page, not separate destinations.
+Allow: /NP-Desktop/assets/
+
+Sitemap: https://tauseef666-ctrl.github.io/NP-Desktop/sitemap.xml
