@@ -6,6 +6,7 @@
 package net.newpipe.app.di
 
 import net.newpipe.app.preferences.NotificationPreferences
+import net.newpipe.app.preferences.PerformanceState
 import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.DownloadRepository
 import net.newpipe.app.service.MediaDownloader
@@ -50,6 +51,7 @@ fun contentModule(
     single { SearchHistoryRepository(get()) }
     single { SubscriptionRepository(get()) }
     single { NotificationPreferences(get()) }
+    single { PerformanceState(get()) }
     single { UploadNotificationRepository(get()) }
     single { UploadNotificationService(get(), get(), get(), get()) }
     single { MediaDownloader() }

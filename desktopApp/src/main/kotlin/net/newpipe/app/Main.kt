@@ -7,6 +7,7 @@ package net.newpipe.app
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -40,6 +41,9 @@ import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
+import net.newpipe.app.preferences.PerformanceProfile
+import net.newpipe.app.preferences.startupPerformanceProfile
+import net.newpipe.app.ui.LocalPerformanceProfile
 import net.newpipe.app.ui.PlayerShortcutDispatcher
 import net.newpipe.app.service.UpdateService
 import java.awt.Cursor
@@ -80,16 +84,22 @@ fun main() {
     // lookup against this constant. Keep it in sync with `packageVersion` in the Gradle file.
     UpdateService.initialize(DesktopVersions.APP_VERSION)
 
+    // Read the startup tier once for the image cache and the warm-up order. The Koin-owned
+    // PerformanceState takes over for the running UI after the app starts; this early instance
+    // only reads, so it never races with the settings writer.
+    val performanceProfile = startupPerformanceProfile()
+    val liteProfile = performanceProfile == PerformanceProfile.LITE
+
     // A generous image cache: thumbnails are served from memory on revisit and from disk after
     // a restart, so scrolling through the feed or reopening the app no longer refetches every
     // picture. The XDG cache directory is writable inside a Flatpak sandbox.
     val cacheRoot = DesktopPaths.cacheDir()
     val memory = MemoryCache.Builder()
-        .maxSizeBytes(Runtime.getRuntime().maxMemory() / 4)
+        .maxSizeBytes(Runtime.getRuntime().maxMemory() / if (liteProfile) 8L else 4L)
         .build()
     val disk = DiskCache.Builder()
         .directory(File(cacheRoot, "image-cache"))
-        .maxSizeBytes(256L * 1024 * 1024)
+        .maxSizeBytes(if (liteProfile) 128L * 1024 * 1024 else 256L * 1024 * 1024)
         .build()
     application {
         // The portable updater has unpacked the new version next to the running app image and
@@ -130,17 +140,24 @@ fun main() {
     LaunchedEffect(Unit) {
         val created = withContext(Dispatchers.Default) { createPlaybackController() }
         controller = created
-        // Prepare libVLC in the background while the user browses, so the first video starts
-        // playing instantly.
-        withContext(Dispatchers.Default) { created.warmUp() }
-        // Warm up the extraction engine as well: initializing the downloader and the service
-        // registry is paid here instead of on the user's first click, so the home grid and
-        // the first stream open sooner.
-        withContext(Dispatchers.Default) {
-            // A failure is harmless: the home screen load path initialises the engine on
-            // demand anyway.
-            runCatching {
-                net.newpipe.app.service.createServiceRegistry().services()
+        if (liteProfile) {
+            // Let the home screen issue its first content request before loading the native
+            // player; the home path initialises the extraction engine on demand.
+            delay(LITE_WARMUP_DELAY_MS)
+            withContext(Dispatchers.Default) { created.warmUp() }
+        } else {
+            // Prepare libVLC in the background while the user browses, so the first video starts
+            // playing instantly.
+            withContext(Dispatchers.Default) { created.warmUp() }
+            // Warm up the extraction engine as well: initializing the downloader and the service
+            // registry is paid here instead of on the user's first click, so the home grid and
+            // the first stream open sooner.
+            withContext(Dispatchers.Default) {
+                // A failure is harmless: the home screen load path initialises the engine on
+                // demand anyway.
+                runCatching {
+                    net.newpipe.app.service.createServiceRegistry().services()
+                }
             }
         }
     }
@@ -359,23 +376,25 @@ fun main() {
                 SplashScreen()
             } else {
                 MaterialTheme {
-                    VideoPlayer(
-                        controller = readyController,
-                        thumbnailUrl = state.thumbnailUrl,
-                        canPlay = state.canPlay,
-                        onPlay = state.onPlay,
-                        modifier = Modifier.fillMaxSize(),
-                        videoStreams = state.videoStreams,
-                        selectedVideo = state.selectedVideo,
-                        onSelectVideo = state.onSelectVideo,
-                        isPopupWindow = true,
-                        onClose = {
-                            // Same as the window close button: the video returns to the main
-                            // player and the playback keeps running through the shared
-                            // controller.
-                            PopupPlayer.close()
-                        }
-                    )
+                    CompositionLocalProvider(LocalPerformanceProfile provides performanceProfile) {
+                        VideoPlayer(
+                            controller = readyController,
+                            thumbnailUrl = state.thumbnailUrl,
+                            canPlay = state.canPlay,
+                            onPlay = state.onPlay,
+                            modifier = Modifier.fillMaxSize(),
+                            videoStreams = state.videoStreams,
+                            selectedVideo = state.selectedVideo,
+                            onSelectVideo = state.onSelectVideo,
+                            isPopupWindow = true,
+                            onClose = {
+                                // Same as the window close button: the video returns to the main
+                                // player and the playback keeps running through the shared
+                                // controller.
+                                PopupPlayer.close()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -426,6 +445,8 @@ private fun persistPopupDialogState(state: DialogState) {
         )
     }
 }
+
+private const val LITE_WARMUP_DELAY_MS = 2_500L
 
 /**
  * The single background writer of the popup geometry; a settings write is file I/O and must not

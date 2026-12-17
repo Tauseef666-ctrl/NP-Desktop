@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import net.newpipe.app.preferences.PerformanceProfile
 
 /**
  * The frosted glass surfaces used across the application.
@@ -60,38 +61,47 @@ object Glass {
      * The gradient is vertical because the light comes from above: the top edge is almost white,
      * the sides fade into the background, and the bottom picks up a thin reflected highlight.
      */
-    val rim: Brush
-        get() = Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = 0.46f),
-            0.07f to Color.White.copy(alpha = 0.20f),
-            0.45f to Color.White.copy(alpha = 0.07f),
-            0.88f to Color.White.copy(alpha = 0.09f),
-            1.00f to Color.White.copy(alpha = 0.20f)
-        )
+    val rim: Brush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.46f),
+        0.07f to Color.White.copy(alpha = 0.20f),
+        0.45f to Color.White.copy(alpha = 0.07f),
+        0.88f to Color.White.copy(alpha = 0.09f),
+        1.00f to Color.White.copy(alpha = 0.20f)
+    )
 
     /**
      * The soft shine that is painted over the upper area of a glass panel.
      */
-    val shine: Brush
-        get() = Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = 0.10f),
-            0.28f to Color.White.copy(alpha = 0.025f),
-            0.55f to Color.Transparent,
-            0.86f to Color.Transparent,
-            1.00f to Color.Black.copy(alpha = 0.10f)
-        )
+    val shine: Brush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.10f),
+        0.28f to Color.White.copy(alpha = 0.025f),
+        0.55f to Color.Transparent,
+        0.86f to Color.Transparent,
+        1.00f to Color.Black.copy(alpha = 0.10f)
+    )
 
     /**
      * A wide, very faint diagonal band that mimics light refracting through the glass body.
      */
-    val refraction: Brush
-        get() = Brush.linearGradient(
-            0.00f to Color.Transparent,
-            0.34f to Color.White.copy(alpha = 0.035f),
-            0.52f to Color.Transparent,
-            0.78f to Color.White.copy(alpha = 0.02f),
-            1.00f to Color.Transparent
+    val refraction: Brush = Brush.linearGradient(
+        0.00f to Color.Transparent,
+        0.34f to Color.White.copy(alpha = 0.035f),
+        0.52f to Color.Transparent,
+        0.78f to Color.White.copy(alpha = 0.02f),
+        1.00f to Color.Transparent
+    )
+
+    /**
+     * The hairline of light along the top edge, created once instead of per frame.
+     */
+    internal val topEdge: Brush = Brush.horizontalGradient(
+        listOf(
+            Color.Transparent,
+            Color.White.copy(alpha = 0.30f),
+            Color.White.copy(alpha = 0.12f),
+            Color.Transparent
         )
+    )
 
     /**
      * The thin bright border stroke of a glass panel.
@@ -101,8 +111,7 @@ object Glass {
     /**
      * The thin bright border of a glass panel.
      */
-    val border: Brush
-        get() = rim
+    val border: Brush = rim
 }
 
 /**
@@ -118,13 +127,12 @@ fun Modifier.liquidGlass(
     alpha: Float = 0.86f,
     elevation: Dp = 0.dp
 ): Modifier {
+    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
     val body = Glass.color(alpha)
-    val sheen = Glass.shine
-    val band = Glass.refraction
     val rim = Glass.rim
 
     var glass = this
-    if (elevation > 0.dp) {
+    if (!lite && elevation > 0.dp) {
         glass = glass.shadow(
             elevation = elevation,
             shape = shape,
@@ -138,23 +146,18 @@ fun Modifier.liquidGlass(
         .clip(shape)
         .drawBehind {
             drawRect(body)
-            drawRect(sheen)
-            drawRect(band)
-            // A hairline of light just inside the top edge; this is what makes the surface look
-            // like it has thickness rather than being a painted rectangle.
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = 0.30f),
-                        Color.White.copy(alpha = 0.12f),
-                        Color.Transparent
-                    )
-                ),
-                start = Offset(size.width * 0.04f, 1.2f),
-                end = Offset(size.width * 0.96f, 1.2f),
-                strokeWidth = 1.2f
-            )
+            if (!lite) {
+                drawRect(Glass.shine)
+                drawRect(Glass.refraction)
+                // A hairline of light just inside the top edge; this is what makes the surface
+                // look like it has thickness rather than being a painted rectangle.
+                drawLine(
+                    brush = Glass.topEdge,
+                    start = Offset(size.width * 0.04f, 1.2f),
+                    end = Offset(size.width * 0.96f, 1.2f),
+                    strokeWidth = 1.2f
+                )
+            }
         }
         .border(1.dp, rim, shape)
 }

@@ -34,6 +34,8 @@ import net.newpipe.app.navigation.Navigator
 import net.newpipe.app.platform.AppearanceActions
 import net.newpipe.app.preview.ThemePreviewProvider
 import net.newpipe.app.preferences.AppearancePreferences
+import net.newpipe.app.preferences.PerformancePreferences
+import net.newpipe.app.preferences.PerformanceProfile
 import net.newpipe.app.viewmodel.settings.AppearanceSettingsViewModel
 import newpipe.shared.generated.resources.Res
 import newpipe.shared.generated.resources.auto
@@ -54,6 +56,11 @@ import newpipe.shared.generated.resources.night_theme_summary
 import newpipe.shared.generated.resources.night_theme_title
 import newpipe.shared.generated.resources.off
 import newpipe.shared.generated.resources.on
+import newpipe.shared.generated.resources.performance_auto_detected
+import newpipe.shared.generated.resources.performance_full
+import newpipe.shared.generated.resources.performance_lite
+import newpipe.shared.generated.resources.performance_selected_auto
+import newpipe.shared.generated.resources.performance_title
 import newpipe.shared.generated.resources.select_night_theme_toast
 import newpipe.shared.generated.resources.settings_category_appearance_title
 import newpipe.shared.generated.resources.show_hold_to_append_summary
@@ -76,6 +83,7 @@ fun AppearanceSettingsScreen(
     val tabletMode by viewModel.tabletMode.collectAsStateWithLifecycle()
     val listViewMode by viewModel.listViewMode.collectAsStateWithLifecycle()
     val mainTabsPosition by viewModel.mainTabsPosition.collectAsStateWithLifecycle()
+    val performanceMode by viewModel.performanceMode.collectAsStateWithLifecycle()
     val captionSettingsAvailable = remember { appearanceActions.isCaptionSettingsAvailable() }
 
     AppearanceSettingsScreenContent(
@@ -85,12 +93,15 @@ fun AppearanceSettingsScreen(
         tabletMode = tabletMode,
         listViewMode = listViewMode,
         mainTabsPosition = mainTabsPosition,
+        performanceMode = performanceMode,
+        autoDetectedPerformance = viewModel.autoDetectedPerformance,
         onThemeChange = viewModel::setTheme,
         onNightThemeChange = viewModel::setNightTheme,
         onHoldToAppendChange = viewModel::setHoldToAppend,
         onTabletModeChange = viewModel::setTabletMode,
         onListViewModeChange = viewModel::setListViewMode,
         onMainTabsPositionChange = viewModel::setMainTabsPosition,
+        onPerformanceModeChange = viewModel::setPerformanceMode,
         captionSettingsAvailable = captionSettingsAvailable,
         onCaptionSettingsClick = appearanceActions::openCaptionSettings,
         onNavigateUp = { navigator.navigateUp() }
@@ -105,12 +116,15 @@ fun AppearanceSettingsScreenContent(
     tabletMode: String = AppearancePreferences.DEFAULT_TABLET_MODE,
     listViewMode: String = AppearancePreferences.DEFAULT_LIST_VIEW_MODE,
     mainTabsPosition: Boolean = AppearancePreferences.DEFAULT_MAIN_TABS_POSITION,
+    performanceMode: String = PerformancePreferences.DEFAULT_MODE,
+    autoDetectedPerformance: PerformanceProfile = PerformanceProfile.FULL,
     onThemeChange: (String) -> Unit = {},
     onNightThemeChange: (String) -> Unit = {},
     onHoldToAppendChange: (Boolean) -> Unit = {},
     onTabletModeChange: (String) -> Unit = {},
     onListViewModeChange: (String) -> Unit = {},
     onMainTabsPositionChange: (Boolean) -> Unit = {},
+    onPerformanceModeChange: (String) -> Unit = {},
     captionSettingsAvailable: Boolean = true,
     onCaptionSettingsClick: () -> Unit = {},
     onNavigateUp: () -> Unit = {}
@@ -140,6 +154,34 @@ fun AppearanceSettingsScreenContent(
         ListPreferenceEntry(AppearancePreferences.LIST_VIEW_GRID, stringResource(Res.string.grid)),
         ListPreferenceEntry(AppearancePreferences.LIST_VIEW_CARD, stringResource(Res.string.card))
     )
+    val performanceEntries = listOf(
+        ListPreferenceEntry(PerformancePreferences.MODE_AUTO, stringResource(Res.string.auto)),
+        ListPreferenceEntry(PerformancePreferences.MODE_FULL, stringResource(Res.string.performance_full)),
+        ListPreferenceEntry(PerformancePreferences.MODE_LITE, stringResource(Res.string.performance_lite))
+    )
+    val autoDetectedLabel = stringResource(
+        if (autoDetectedPerformance == PerformanceProfile.LITE) {
+            Res.string.performance_lite
+        } else {
+            Res.string.performance_full
+        }
+    )
+    val performanceSummary = if (performanceMode == PerformancePreferences.MODE_AUTO) {
+        stringResource(Res.string.performance_auto_detected, autoDetectedLabel)
+    } else {
+        val selectedLabel = stringResource(
+            if (performanceMode == PerformancePreferences.MODE_LITE) {
+                Res.string.performance_lite
+            } else {
+                Res.string.performance_full
+            }
+        )
+        stringResource(
+            Res.string.performance_selected_auto,
+            selectedLabel,
+            autoDetectedLabel
+        )
+    }
 
     val nightThemeEnabled = theme == AppearancePreferences.THEME_AUTO_DEVICE
     val nightThemeSummary = if (nightThemeEnabled) {
@@ -183,6 +225,13 @@ fun AppearanceSettingsScreenContent(
                 onValueSelected = onNightThemeChange,
                 summary = nightThemeSummary,
                 enabled = nightThemeEnabled
+            )
+            ListPreference(
+                title = stringResource(Res.string.performance_title),
+                entries = performanceEntries,
+                selectedValue = performanceMode,
+                onValueSelected = onPerformanceModeChange,
+                summary = performanceSummary
             )
             SwitchPreference(
                 title = stringResource(Res.string.show_hold_to_append_title),

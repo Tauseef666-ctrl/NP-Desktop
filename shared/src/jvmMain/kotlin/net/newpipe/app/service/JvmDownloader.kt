@@ -8,7 +8,10 @@ package net.newpipe.app.service
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import net.newpipe.app.preferences.PerformanceProfile
+import net.newpipe.app.preferences.PerformanceState
 import okhttp3.CompressionInterceptor
+import okhttp3.Dispatcher
 import okhttp3.Gzip
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -29,10 +32,21 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
  * that it can run on a plain JVM.
  */
 class JvmDownloader(
-    builder: OkHttpClient.Builder = OkHttpClient.Builder()
+    builder: OkHttpClient.Builder = OkHttpClient.Builder(),
+    profile: PerformanceProfile = PerformanceState.currentProfile
 ) : Downloader() {
 
     private val client: OkHttpClient = builder
+        .apply {
+            if (profile == PerformanceProfile.LITE) {
+                dispatcher(
+                    Dispatcher().apply {
+                        maxRequests = LITE_MAX_REQUESTS
+                        maxRequestsPerHost = LITE_MAX_REQUESTS_PER_HOST
+                    }
+                )
+            }
+        }
         .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .connectTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         // Gzip only. okhttp-brotli has an unfixed decompression-bomb advisory
@@ -266,5 +280,7 @@ class JvmDownloader(
 
         private const val READ_TIMEOUT_SECONDS = 30L
         private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val LITE_MAX_REQUESTS = 16
+        private const val LITE_MAX_REQUESTS_PER_HOST = 4
     }
 }

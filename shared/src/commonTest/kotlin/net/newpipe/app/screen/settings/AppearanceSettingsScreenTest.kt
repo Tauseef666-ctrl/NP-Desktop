@@ -18,6 +18,10 @@ import newpipe.shared.generated.resources.settings_category_appearance_title
 import newpipe.shared.generated.resources.theme_title
 import newpipe.shared.generated.resources.auto_device_theme_title
 import newpipe.shared.generated.resources.night_theme_available
+import newpipe.shared.generated.resources.performance_auto_detected
+import newpipe.shared.generated.resources.performance_lite
+import newpipe.shared.generated.resources.performance_title
+import net.newpipe.app.preferences.PerformanceProfile
 import org.jetbrains.compose.resources.getString
 import org.koin.dsl.module
 import kotlin.test.Test
@@ -37,6 +41,25 @@ class AppearanceSettingsScreenTest {
             onContent = {
                 onNodeWithText(getString(Res.string.settings_category_appearance_title)).assertIsDisplayed()
                 onNodeWithText(getString(Res.string.theme_title)).assertIsDisplayed()
+            }
+        )
+    }
+
+    @Test
+    fun rendersPerformanceRowWithAutoDetectedTier() = runComposeUiTest {
+        withKoin(
+            modules = listOf(emptySettings),
+            content = {
+                AppearanceSettingsScreenContent(autoDetectedPerformance = PerformanceProfile.LITE)
+            },
+            onContent = {
+                onNodeWithText(getString(Res.string.performance_title)).assertIsDisplayed()
+                onNodeWithText(
+                    getString(
+                        Res.string.performance_auto_detected,
+                        getString(Res.string.performance_lite)
+                    )
+                ).assertIsDisplayed()
             }
         )
     }

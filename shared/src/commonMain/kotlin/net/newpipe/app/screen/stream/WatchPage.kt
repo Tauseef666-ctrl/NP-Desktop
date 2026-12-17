@@ -91,6 +91,7 @@ import net.newpipe.app.model.ContentType
 import net.newpipe.app.model.MediaStream
 import net.newpipe.app.model.StreamDetails
 import net.newpipe.app.model.SubscribedChannel
+import net.newpipe.app.preferences.PerformanceProfile
 import net.newpipe.app.service.PlaybackController
 import net.newpipe.app.service.PlaylistRepository
 import net.newpipe.app.service.QueueRepository
@@ -99,6 +100,7 @@ import net.newpipe.app.service.SubscriptionRepository
 import net.newpipe.app.ui.Breakpoints
 import net.newpipe.app.ui.Glass
 import net.newpipe.app.ui.GlassDropdownMenu
+import net.newpipe.app.ui.LocalPerformanceProfile
 import net.newpipe.app.ui.Motion
 import net.newpipe.app.ui.Radius
 import net.newpipe.app.ui.Spacing
@@ -378,6 +380,7 @@ private fun PlayerFrame(
     onNext: (() -> Unit)?,
     onPrevious: (() -> Unit)?
 ) {
+    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
     val playerShape = RoundedCornerShape(18.dp)
     Box(
         modifier = Modifier
@@ -404,21 +407,33 @@ private fun PlayerFrame(
                 )
         )
         if (details.thumbnailUrl != null) {
-            AsyncImage(
-                model = details.thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(30.dp))
-                    .blur(radius = 32.dp)
-                    .graphicsLayer {
-                        scaleX = 1.12f
-                        scaleY = 1.12f
-                        alpha = 0.55f
-                    }
-            )
+            val backdrop = Modifier
+                .matchParentSize()
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .clip(RoundedCornerShape(30.dp))
+            if (lite) {
+                // The live blur is the most expensive effect on the watch page; Lite keeps the
+                // tinted thumbnail without blurring or scaling it.
+                AsyncImage(
+                    model = details.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = backdrop.graphicsLayer { alpha = 0.4f }
+                )
+            } else {
+                AsyncImage(
+                    model = details.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = backdrop
+                        .blur(radius = 32.dp)
+                        .graphicsLayer {
+                            scaleX = 1.12f
+                            scaleY = 1.12f
+                            alpha = 0.55f
+                        }
+                )
+            }
         }
         VideoPlayer(
             controller = controller,
@@ -428,12 +443,18 @@ private fun PlayerFrame(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 6.dp, vertical = 4.dp)
-                .shadow(
-                    elevation = 18.dp,
-                    shape = playerShape,
-                    clip = false,
-                    ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                    spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                .then(
+                    if (lite) {
+                        Modifier
+                    } else {
+                        Modifier.shadow(
+                            elevation = 18.dp,
+                            shape = playerShape,
+                            clip = false,
+                            ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                            spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                        )
+                    }
                 ),
             videoStreams = details.videoStreams,
             selectedVideo = selectedVideo,

@@ -74,6 +74,11 @@
     <string name="show_hold_to_append_title">Show "Hold to enqueue" tip</string>
     <string name="show_hold_to_append_summary">Show tip when pressing the background or the popup button in video "Details:"</string>
     <string name="tablet_mode_title">Tablet mode</string>
+    <string name="performance_title">Performance</string>
+    <string name="performance_full">Full</string>
+    <string name="performance_lite">Lite</string>
+    <string name="performance_auto_detected">Auto detected: %1$s</string>
+    <string name="performance_selected_auto">%1$s · Auto detected: %2$s</string>
     <string name="list_view_mode">List view mode</string>
     <string name="caption_setting_title">Captions</string>
     <string name="caption_setting_description">Modify player caption text scale and background styles. Requires app restart to take effect</string>

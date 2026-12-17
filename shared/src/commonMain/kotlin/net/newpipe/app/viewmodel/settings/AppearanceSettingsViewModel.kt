@@ -11,12 +11,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import net.newpipe.app.platform.AppearanceActions
 import net.newpipe.app.preferences.AppearancePreferences
+import net.newpipe.app.preferences.PerformanceProfile
+import net.newpipe.app.preferences.PerformanceState
 import org.koin.core.annotation.KoinViewModel
 
 @KoinViewModel
 class AppearanceSettingsViewModel(
     private val settings: Settings,
     private val appearanceActions: AppearanceActions,
+    private val performance: PerformanceState,
 ) : ViewModel() {
 
     val theme: StateFlow<String>
@@ -63,6 +66,13 @@ class AppearanceSettingsViewModel(
                 AppearancePreferences.DEFAULT_MAIN_TABS_POSITION
             )
         )
+
+    val performanceMode: StateFlow<String> = performance.mode
+    val autoDetectedPerformance: PerformanceProfile = performance.autoDetected
+
+    fun setPerformanceMode(value: String) {
+        performance.setMode(value)
+    }
 
     fun setTheme(value: String) {
         settings.putString(AppearancePreferences.KEY_THEME, value)

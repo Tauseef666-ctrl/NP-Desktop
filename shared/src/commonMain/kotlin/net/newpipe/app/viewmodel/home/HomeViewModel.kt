@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
 import net.newpipe.app.model.ServiceInfo
+import net.newpipe.app.preferences.PerformanceProfile
+import net.newpipe.app.preferences.PerformanceState
 import net.newpipe.app.service.ContentRepository
 import net.newpipe.app.service.SearchRequest
 import net.newpipe.app.service.ServiceKiosk
@@ -40,7 +42,8 @@ class HomeViewModel(
     private val repository: ContentRepository,
     private val serviceRegistry: ServiceRegistry,
     private val watchHistory: WatchHistoryRepository,
-    private val searchHistory: SearchHistoryRepository
+    private val searchHistory: SearchHistoryRepository,
+    private val performance: PerformanceState
 ) : ViewModel() {
 
     private val _services = MutableStateFlow<List<ServiceInfo>>(emptyList())
@@ -293,46 +296,56 @@ class HomeViewModel(
             var loaded: ServiceKiosk? = null
             val candidates = kiosks.take(MAX_KIOSK_ATTEMPTS)
 
-            // Fetch the candidate kiosks in parallel but consume them in preference order. A
-            // broken first kiosk used to cost its full timeout before the next one was even
-            // requested; now the fallback has often finished by the time the first one fails.
-            coroutineScope {
-                val attempts = candidates.map { kiosk ->
-                    kiosk to async {
-                        try {
-                            Result.success(repository.kiosk(_serviceId.value, kiosk.id))
-                        } catch (exception: CancellationException) {
-                            throw exception
-                        } catch (exception: Exception) {
-                            Logger.w(
-                                messageString = "Kiosk '${kiosk.id}' could not be loaded",
-                                throwable = exception
-                            )
-                            Result.failure<List<ContentItem>>(exception)
-                        }
+            if (performance.profile.value == PerformanceProfile.LITE) {
+                // Lite tries the candidate kiosks one after another so only one extraction
+                // runs at a time; the preference order is unchanged.
+                for (kiosk in candidates) {
+                    if (generation != loadGeneration) break
+                    val result = fetchKiosk(kiosk)
+                    if (generation != loadGeneration) break
+                    if (result.isSuccess) {
+                        val items = result.getOrThrow()
+                        Logger.i(
+                            messageString = "Loaded ${items.size} items from kiosk '${kiosk.id}'"
+                        )
+                        loaded = kiosk
+                        _items.value = items
+                        rebuildFeed()
+                        lastError = null
+                        break
                     }
+                    lastError = result.exceptionOrNull() ?: lastError
                 }
-                try {
-                    for ((kiosk, attempt) in attempts) {
-                        val result = attempt.await()
-                        if (generation != loadGeneration) break
-                        if (result.isSuccess) {
-                            val items = result.getOrThrow()
-                            Logger.i(
-                                messageString = "Loaded ${items.size} items from kiosk '${kiosk.id}'"
-                            )
-                            loaded = kiosk
-                            _items.value = items
-                            rebuildFeed()
-                            lastError = null
-                            break
-                        }
-                        lastError = result.exceptionOrNull() ?: lastError
+            } else {
+                // Fetch the candidate kiosks in parallel but consume them in preference order. A
+                // broken first kiosk used to cost its full timeout before the next one was even
+                // requested; now the fallback has often finished by the time the first one fails.
+                coroutineScope {
+                    val attempts = candidates.map { kiosk ->
+                        kiosk to async { fetchKiosk(kiosk) }
                     }
-                } finally {
-                    // The kiosks that lost the race must not keep downloading in the
-                    // background when the screen already shows another list.
-                    attempts.forEach { (_, attempt) -> attempt.cancel() }
+                    try {
+                        for ((kiosk, attempt) in attempts) {
+                            val result = attempt.await()
+                            if (generation != loadGeneration) break
+                            if (result.isSuccess) {
+                                val items = result.getOrThrow()
+                                Logger.i(
+                                    messageString = "Loaded ${items.size} items from kiosk '${kiosk.id}'"
+                                )
+                                loaded = kiosk
+                                _items.value = items
+                                rebuildFeed()
+                                lastError = null
+                                break
+                            }
+                            lastError = result.exceptionOrNull() ?: lastError
+                        }
+                    } finally {
+                        // The kiosks that lost the race must not keep downloading in the
+                        // background when the screen already shows another list.
+                        attempts.forEach { (_, attempt) -> attempt.cancel() }
+                    }
                 }
             }
 
@@ -348,6 +361,55 @@ class HomeViewModel(
             }
             _loading.value = false
         }
+    }
+
+    /** Fetches one kiosk, turning extraction failures into a failed result. */
+    private suspend fun fetchKiosk(kiosk: ServiceKiosk): Result<List<ContentItem>> = try {
+        Result.success(repository.kiosk(_serviceId.value, kiosk.id))
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (exception: Exception) {
+        Logger.w(
+            messageString = "Kiosk '${kiosk.id}' could not be loaded",
+            throwable = exception
+        )
+        Result.failure(exception)
+    }
+
+    /** Fetches the related streams of one watched entry, reusing the session cache. */
+    private suspend fun fetchRelated(entry: ContentItem): Result<List<ContentItem>> {
+        relatedByUrl[entry.url]?.let { return Result.success(it) }
+        return try {
+            val related = repository.streamDetails(entry.serviceId, entry.url).relatedItems
+                .take(RELATED_ITEMS_PER_WATCHED)
+                .also { relatedByUrl[entry.url] = it }
+            Result.success(related)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Logger.w(
+                messageString = "The related videos of '${entry.title}' could not be loaded",
+                throwable = exception
+            )
+            Result.failure(exception)
+        }
+    }
+
+    /** Runs one personalised feed search, turning extraction failures into a failed result. */
+    private suspend fun fetchSearch(term: String): Result<List<ContentItem>> = try {
+        Result.success(
+            repository.search(
+                SearchRequest(query = term, serviceId = _serviceId.value)
+            ).take(SEARCH_RESULTS_PER_TERM)
+        )
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (exception: Exception) {
+        Logger.w(
+            messageString = "The feed search '$term' could not be loaded",
+            throwable = exception
+        )
+        Result.failure(exception)
     }
 
     /**
@@ -402,33 +464,29 @@ class HomeViewModel(
 
         feedJob = viewModelScope.launch {
             var anySourceFailed = false
+            val lite = performance.profile.value == PerformanceProfile.LITE
             try {
                 // The recommendations that are related to what the user actually watched. The
                 // watch page of each recent video reports its own related streams, which is the
                 // strongest personal signal a feed can follow. The fetches run in parallel and
                 // known videos are served from the session cache, so a rebuild after watching
-                // something new costs one extraction instead of several.
-                val relatedOfWatched = coroutineScope {
-                    watched.take(RELATED_VIDEOS_PER_FEED).map { entry ->
-                        async {
-                            relatedByUrl[entry.url] ?: run {
-                                try {
-                                    repository.streamDetails(entry.serviceId, entry.url).relatedItems
-                                        .take(RELATED_ITEMS_PER_WATCHED)
-                                        .also { relatedByUrl[entry.url] = it }
-                                } catch (exception: CancellationException) {
-                                    throw exception
-                                } catch (exception: Exception) {
-                                    Logger.w(
-                                        messageString = "The related videos of '${entry.title}' could not be loaded",
-                                        throwable = exception
-                                    )
-                                    anySourceFailed = true
-                                    emptyList()
-                                }
-                            }
-                        }
-                    }.awaitAll().flatten()
+                // something new costs one extraction instead of several. Lite keeps only the
+                // latest watched video and fetches it on its own.
+                val watchedForRelated = watched.take(
+                    if (lite) 1 else RELATED_VIDEOS_PER_FEED
+                )
+                val relatedResults = if (lite) {
+                    watchedForRelated.map { fetchRelated(it) }
+                } else {
+                    coroutineScope {
+                        watchedForRelated.map { entry ->
+                            async { fetchRelated(entry) }
+                        }.awaitAll()
+                    }
+                }
+                val relatedOfWatched = relatedResults.flatMap { result ->
+                    if (result.isFailure) anySourceFailed = true
+                    result.getOrDefault(emptyList())
                 }
 
                 val channelItems = if (channelUrl != null) {
@@ -448,25 +506,18 @@ class HomeViewModel(
                     emptyList()
                 }
 
-                val searchItems = coroutineScope {
-                    terms.map { term ->
-                        async {
-                            try {
-                                repository.search(
-                                    SearchRequest(query = term, serviceId = _serviceId.value)
-                                ).take(SEARCH_RESULTS_PER_TERM)
-                            } catch (exception: CancellationException) {
-                                throw exception
-                            } catch (exception: Exception) {
-                                Logger.w(
-                                    messageString = "The feed search '$term' could not be loaded",
-                                    throwable = exception
-                                )
-                                anySourceFailed = true
-                                emptyList()
-                            }
-                        }
-                    }.awaitAll().flatten()
+                val searchResults = if (lite) {
+                    terms.map { fetchSearch(it) }
+                } else {
+                    coroutineScope {
+                        terms.map { term ->
+                            async { fetchSearch(term) }
+                        }.awaitAll()
+                    }
+                }
+                val searchItems = searchResults.flatMap { result ->
+                    if (result.isFailure) anySourceFailed = true
+                    result.getOrDefault(emptyList())
                 }
 
                 feedRelatedOfWatched = relatedOfWatched
