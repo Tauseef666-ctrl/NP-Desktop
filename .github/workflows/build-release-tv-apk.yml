@@ -1,0 +1,116 @@
+name: "Build unsigned Android TV release APK on a tag"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build and release (e.g. v0.26.0-tv). TV APK is attached to this release.'
+        required: true
+        default: 'v0.26.0-tv'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.tag || 'main' }}
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: "Grant execute permission for gradlew"
+        run: chmod +x gradlew
+
+      - name: "Run TV unit tests and build TV release APK"
+        run: ./gradlew :app:testDebugUnitTest --tests "org.schabi.newpipe.tv.*" :app:assembleTv --stacktrace
+
+      - name: "Rename, verify and checksum TV APK"
+        run: |
+          set -euo pipefail
+          METADATA="app/build/outputs/apk/tv/output-metadata.json"
+          VERSION_NAME="$(jq -r ".elements[0].versionName" "$METADATA")"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+          echo "Version name: $VERSION_NAME" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat "$METADATA" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          TV_APK="app/build/outputs/apk/tv/NewPipe-TV_v${VERSION_NAME}.apk"
+          mv app/build/outputs/apk/tv/app-tv-unsigned.apk "$TV_APK"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          AAPT="$(find "$SDK_ROOT/build-tools" -name aapt -type f | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+
+          "$AAPT" dump badging "$TV_APK" > tv-badging.txt
+          grep -E "^package:|^application-label:|^leanback-launchable-activity:|^launchable-activity:|uses-feature.*(leanback|touchscreen)" tv-badging.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+          grep -q "^package: name='org.schabi.newpipe.tv'" tv-badging.txt
+          grep -q "^application-label:'NewPipe TV'" tv-badging.txt
+          grep -q "^leanback-launchable-activity: name='org.schabi.newpipe.tv.TvMainActivity'" tv-badging.txt
+          grep -q "^uses-feature: name='android.software.leanback'" tv-badging.txt
+          if grep -q "^launchable-activity:" tv-badging.txt; then
+            echo "Unexpected phone launcher category in TV APK" >&2
+            exit 1
+          fi
+          if "$APKSIGNER" verify "$TV_APK" >/dev/null 2>&1; then
+            echo "Expected unsigned APK, but apksigner verified a signature" >&2
+            exit 1
+          fi
+
+          SHA256="$(sha256sum "$TV_APK" | cut -d' ' -f1)"
+          echo "$SHA256  $(basename "$TV_APK")" > checksums-tv-apk-sha256.txt
+          {
+            echo "### TV APK verification"
+            echo "- Package: \`org.schabi.newpipe.tv\`"
+            echo "- App label: \`NewPipe TV\`"
+            echo "- Version: \`$VERSION_NAME\`"
+            echo "- Leanback launcher only (\`TvMainActivity\`), no phone \`LAUNCHER\` entry"
+            echo "- Unsigned (no signature verified by \`apksigner\`)"
+            echo "- SHA-256: \`$SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Upload TV APK artifact"
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-tv
+          path: |
+            app/build/outputs/apk/tv/*.apk
+            checksums-tv-apk-sha256.txt
+
+      - name: "Attach to separate Android TV GitHub Release"
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.inputs.tag || 'main' }}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            cat > release-notes.md <<EOF
+          Unsigned Android TV release APK for **NewPipe TV** (\`org.schabi.newpipe.tv\`), published separately from the Android phone APK.
+
+          - Package: \`org.schabi.newpipe.tv\`
+          - Launcher: Leanback (Android TV) only
+          - Build variant: \`tv\`
+          - Files: \`NewPipe-TV_v${VERSION_NAME}.apk\`, \`checksums-tv-apk-sha256.txt\`
+
+          The APK is unsigned. Sign it with your own keystore before installing on an Android TV device.
+          EOF
+            gh release create "$tag" \
+              --title "NewPipe TV v${VERSION_NAME}" \
+              --latest=false \
+              --notes-file release-notes.md
+          fi
+          gh release upload "$tag" \
+            "app/build/outputs/apk/tv/NewPipe-TV_v${VERSION_NAME}.apk" \
+            checksums-tv-apk-sha256.txt \
+            --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

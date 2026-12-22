@@ -10,6 +10,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.android.legacy.kapt)
     alias(libs.plugins.google.ksp)
+    alias(libs.plugins.jetbrains.kotlin.compose)
     alias(libs.plugins.jetbrains.kotlin.parcelize)
     alias(libs.plugins.jetbrains.kotlinx.serialization)
     alias(libs.plugins.sonarqube)
@@ -84,6 +85,12 @@ configure<ApplicationExtension> {
             )
         }
 
+        register("tv") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".tv"
+            resValue("string", "app_name", "NewPipe TV")
+        }
+
         register("continuous") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
@@ -125,6 +132,7 @@ configure<ApplicationExtension> {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+        compose = true
         resValues = true
     }
 
@@ -231,6 +239,7 @@ dependencies {
     ktlint(libs.pinterest.ktlint)
 
     // AndroidX
+    implementation(libs.androidx.activity)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.cardview)
     implementation(libs.androidx.constraintlayout)
@@ -288,6 +297,12 @@ dependencies {
     // Image loading
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+
+    // Compose on the TV shell
+    implementation(libs.jetbrains.compose.runtime)
+    implementation(libs.jetbrains.compose.foundation)
+    implementation(libs.jetbrains.compose.material3)
+    implementation(libs.jetbrains.compose.ui)
 
     // Markdown library for Android
     implementation(libs.noties.markwon.core)

@@ -1,4 +1,4 @@
-name: "Build unsigned release APK (Android + Android TV) on a tag"
+name: "Build unsigned release APK (Android phone) on a tag"
 
 on:
   workflow_dispatch:
