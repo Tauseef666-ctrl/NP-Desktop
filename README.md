@@ -120,9 +120,10 @@ Download the latest installer from the [official website](https://tauseef666-ctr
 | Debian / Ubuntu (amd64) | [`np-desktop_0.26.0_amd64.deb`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/np-desktop_0.26.0_amd64.deb) | 191 MB |
 | Portable Linux (x64) | [`np-desktop-0.26.0-linux-x64.tar.gz`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/np-desktop-0.26.0-linux-x64.tar.gz) | 214 MB |
 | Flatpak bundle (x64) | [`np-desktop-0.26.0-x86_64.flatpak`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/np-desktop-0.26.0-x86_64.flatpak) | 186 MB |
-| Android / Android TV | [`NewPipe_v0.26.0.apk`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/NewPipe_v0.26.0.apk) | 17 MB |
+| Android (phone / tablet) | [`NewPipe_v0.26.0.apk`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/NewPipe_v0.26.0.apk) | 17 MB |
+| Android TV | [`NewPipe-TV_v0.26.0.apk`](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0-tv/NewPipe-TV_v0.26.0.apk) | 17 MB |
 
-Checksums: [Windows](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-windows-sha256.txt) · [Linux](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-linux-sha256.txt) · [APK](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-apk-sha256.txt)
+Checksums: [Windows](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-windows-sha256.txt) · [Linux](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-linux-sha256.txt) · [Android APK](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0/checksums-apk-sha256.txt) · [Android TV APK](https://github.com/Tauseef666-ctrl/NP-Desktop/releases/download/v0.26.0-tv/checksums-tv-apk-sha256.txt)
 
 Step-by-step instructions, including how to handle the Windows SmartScreen warning for unsigned installers, are in [INSTALL.md](INSTALL.md).
 
@@ -180,10 +181,16 @@ tar -czf np-desktop-linux-x64.tar.gz -C desktopApp/build/compose/binaries/main-r
 The package is written to `desktopApp/build/compose/binaries/`. The portable archive is the
 asset the in-app updater replaces itself with on non-Debian distributions.
 
-### Android / Android TV
+### Android
 
 ```bash
 ./gradlew assembleRelease
+```
+
+### Android TV
+
+```bash
+./gradlew assembleTv
 ```
 
 ## Contributing

@@ -36,8 +36,8 @@
       icon: '<path d="M12 2.5c-3.2 0-5.5 2.6-5.5 6.3 0 2.3 1.1 3.8 1.1 6.2 0 1.5-.6 2.2-1.3 3.4-.4.7.1 1.4.8 1.2 1.7-.5 3-1.5 4.9-1.5s3.2 1 4.9 1.5c.7.2 1.2-.5.8-1.2-.7-1.2-1.3-1.9-1.3-3.4 0-2.4 1.1-3.9 1.1-6.2 0-3.7-2.3-6.3-5.5-6.3Z"/><path d="M9.8 8.2h.01M14.2 8.2h.01"/>',
     },
     android: {
-      title: "Android and Android TV",
-      detail: "One APK for phones, tablets and TV boxes. D-pad built in.",
+      title: "Android",
+      detail: "APK for Android phones and tablets. Android TV has a separate APK.",
       label: "Download .apk",
       meta: "17 MB · universal",
       file: RELEASE.files.android,
