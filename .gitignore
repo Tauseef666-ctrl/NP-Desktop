@@ -46,3 +46,7 @@ TV-DPAD-AUDIT.md
 # JVM crash logs (leak local usernames/paths — never commit)
 hs_err_pid*.log
 replay_pid*.log
+
+# Python bytecode
+__pycache__/
+*.pyc
