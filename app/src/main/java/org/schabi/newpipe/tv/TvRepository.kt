@@ -87,7 +87,7 @@ object TvRepository {
             Log.d("TvRepository", "kiosk $kioskId was empty, using search fallback")
             loadKioskFallback(kioskId)
         }
-        val mapped = items.map { it.toContentItem(context) }
+        val mapped = items.distinctBy { it.url }.map { it.toContentItem(context) }
         Log.d("TvRepository", "kiosk $kioskId loaded ${mapped.size} items")
         if (mapped.isNotEmpty()) kioskCache[kioskId] = mapped
         mapped
@@ -530,6 +530,7 @@ object TvRepository {
             .orEmpty()
             .filterIsInstance<StreamInfoItem>()
             .filter { it.url != item.url }
+            .distinctBy { it.url }
             .take(MAX_RELATED)
             .map { it.toContentItem(appContext) }
         val downloadPlans = selectTvDownloadOptions(info)
