@@ -1,6 +1,9 @@
 name: Sync website with latest releases
 
 on:
+  release:
+    types:
+      - published
   workflow_run:
     workflows:
       - "Release Windows MSI"
