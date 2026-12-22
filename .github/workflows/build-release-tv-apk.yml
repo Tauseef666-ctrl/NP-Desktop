@@ -1,4 +1,4 @@
-name: "Build unsigned Android TV release APK on a tag"
+name: "Build signed Android TV release APK on a tag"
 
 on:
   workflow_dispatch:
@@ -32,9 +32,21 @@ jobs:
       - name: "Run TV unit tests and build TV release APK"
         run: ./gradlew :app:testDebugUnitTest --tests "org.schabi.newpipe.tv.*" :app:assembleTv --stacktrace
 
-      - name: "Rename, verify and checksum TV APK"
+      - name: "Sign, verify and checksum TV APK"
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "Missing required signing secret: $name" >&2
+              exit 1
+            fi
+          done
+
           METADATA="app/build/outputs/apk/tv/output-metadata.json"
           VERSION_NAME="$(jq -r ".elements[0].versionName" "$METADATA")"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
@@ -45,12 +57,32 @@ jobs:
           echo >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+          TV_UNSIGNED="app/build/outputs/apk/tv/app-tv-unsigned.apk"
           TV_APK="app/build/outputs/apk/tv/NewPipe-TV_v${VERSION_NAME}.apk"
-          mv app/build/outputs/apk/tv/app-tv-unsigned.apk "$TV_APK"
+          KEYSTORE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          if [ ! -s "$KEYSTORE" ]; then
+            echo "Decoded signing keystore is empty" >&2
+            exit 1
+          fi
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           AAPT="$(find "$SDK_ROOT/build-tools" -name aapt -type f | sort -V | tail -n 1)"
           APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --in "$TV_UNSIGNED" \
+            --out "$TV_APK"
+          rm -f "$TV_UNSIGNED"
+
+          "$APKSIGNER" verify --verbose --print-certs "$TV_APK" > tv-signature.txt
+          grep -E "Verifies|Verified using|Signer #1 certificate" tv-signature.txt | tee -a "$GITHUB_STEP_SUMMARY"
 
           "$AAPT" dump badging "$TV_APK" > tv-badging.txt
           grep -E "^package:|^application-label:|^leanback-launchable-activity:|^launchable-activity:|uses-feature.*(leanback|touchscreen)" tv-badging.txt | tee -a "$GITHUB_STEP_SUMMARY"
@@ -63,10 +95,6 @@ jobs:
             echo "Unexpected phone launcher category in TV APK" >&2
             exit 1
           fi
-          if "$APKSIGNER" verify "$TV_APK" >/dev/null 2>&1; then
-            echo "Expected unsigned APK, but apksigner verified a signature" >&2
-            exit 1
-          fi
 
           SHA256="$(sha256sum "$TV_APK" | cut -d' ' -f1)"
           echo "$SHA256  $(basename "$TV_APK")" > checksums-tv-apk-sha256.txt
@@ -76,7 +104,7 @@ jobs:
             echo "- App label: \`NewPipe TV\`"
             echo "- Version: \`$VERSION_NAME\`"
             echo "- Leanback launcher only (\`TvMainActivity\`), no phone \`LAUNCHER\` entry"
-            echo "- Unsigned (no signature verified by \`apksigner\`)"
+            echo "- Signed and verified with \`apksigner\`"
             echo "- SHA-256: \`$SHA256\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -92,20 +120,23 @@ jobs:
         run: |
           set -euo pipefail
           tag="${{ github.event.inputs.tag || 'main' }}"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            cat > release-notes.md <<EOF
-          Unsigned Android TV release APK for **NewPipe TV** (\`org.schabi.newpipe.tv\`), published separately from the Android phone APK.
+          cat > release-notes.md <<EOF
+          Signed Android TV release APK for **NewPipe TV** (\`org.schabi.newpipe.tv\`), published separately from the Android phone APK.
 
           - Package: \`org.schabi.newpipe.tv\`
           - Launcher: Leanback (Android TV) only
           - Build variant: \`tv\`
+          - Signed with the Android release keystore
           - Files: \`NewPipe-TV_v${VERSION_NAME}.apk\`, \`checksums-tv-apk-sha256.txt\`
-
-          The APK is unsigned. Sign it with your own keystore before installing on an Android TV device.
           EOF
+          if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" \
               --title "NewPipe TV v${VERSION_NAME}" \
               --latest=false \
+              --notes-file release-notes.md
+          else
+            gh release edit "$tag" \
+              --title "NewPipe TV v${VERSION_NAME}" \
               --notes-file release-notes.md
           fi
           gh release upload "$tag" \

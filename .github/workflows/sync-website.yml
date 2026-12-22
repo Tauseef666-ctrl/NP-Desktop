@@ -9,7 +9,7 @@ on:
       - "Release Windows MSI"
       - "Release Linux Packages"
       - "Build unsigned release APK (Android phone) on a tag"
-      - "Build unsigned Android TV release APK on a tag"
+      - "Build signed Android TV release APK on a tag"
     types:
       - completed
   workflow_dispatch:
