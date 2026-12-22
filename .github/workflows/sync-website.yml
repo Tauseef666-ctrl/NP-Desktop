@@ -1,0 +1,50 @@
+name: Sync website with latest releases
+
+on:
+  workflow_run:
+    workflows:
+      - "Release Windows MSI"
+      - "Release Linux Packages"
+      - "Build unsigned release APK (Android phone) on a tag"
+      - "Build unsigned Android TV release APK on a tag"
+    types:
+      - completed
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-website
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync version, links and sizes from GitHub Releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/test_sync_website_release.py && python3 .github/scripts/sync_website_release.py
+
+      - name: Commit changes and redeploy Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet; then
+            echo "Website already in sync."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add website/index.html website/main.js website/sitemap.xml README.md INSTALL.md
+          git commit -m "chore(site): sync downloads with latest releases"
+          git push
+          gh workflow run pages.yml --ref main

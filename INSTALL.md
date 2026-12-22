@@ -14,7 +14,8 @@ This guide covers installing NP Desktop on Windows and Linux, verifying your dow
 | Debian/Ubuntu (amd64) | `np-desktop_<version>_amd64.deb` | Bundles a JRE and the playback runtime — no separate VLC install |
 | Any Linux (x64) | `np-desktop-<version>-linux-x64.tar.gz` | Portable app image; bundles the playback runtime, updates itself in-app |
 | Linux (x64, sandboxed) | `np-desktop-<version>-x86_64.flatpak` | Flatpak bundle; update by installing the newer bundle |
-| Android | `NewPipe_v<version>.apk` | Android phone and Android TV builds |
+| Android (phone / tablet) | `NewPipe_v<version>.apk` | Android phone and tablet build |
+| Android TV | `NewPipe-TV_v<version>.apk` | Separate leanback Android TV build |
 
 *(Exact filenames can vary slightly between releases — use the file listed on the release page.)*
 
