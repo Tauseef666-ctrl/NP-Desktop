@@ -134,11 +134,15 @@ object TvSettings {
         prefs(context).edit().putBoolean(KEY_AUTOPLAY, enabled).apply()
     }
 
-    fun captionLanguagePresets(): List<TvTrackOption> = listOf(TvTrackOption(CAPTIONS_OFF, "Off")) + captionLanguageCodes.map { code ->
-        val name = Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH)
-            .replaceFirstChar { it.uppercase(Locale.ENGLISH) }
-        TvTrackOption(code, name.ifBlank { code.uppercase(Locale.ENGLISH) }, code)
+    private val captionPresets: List<TvTrackOption> by lazy {
+        listOf(TvTrackOption(CAPTIONS_OFF, "Off")) + captionLanguageCodes.map { code ->
+            val name = Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH)
+                .replaceFirstChar { it.uppercase(Locale.ENGLISH) }
+            TvTrackOption(code, name.ifBlank { code.uppercase(Locale.ENGLISH) }, code)
+        }
     }
+
+    fun captionLanguagePresets(): List<TvTrackOption> = captionPresets
 
     fun speedLabel(speed: Float): String = speedPresets.firstOrNull { kotlin.math.abs(it.speed - speed) < 0.001f }?.label
         ?: "${speed}x"
@@ -151,14 +155,16 @@ object TvSettings {
      * Map a preferred resolution (e.g. "720p") to a concrete stream resolution available for
      * the current video (e.g. "720p60"). Returns null to use the extractor's default.
      */
+    private val heightRegex = Regex("(\\d+)p")
+
     fun matchQuality(qualities: List<TvTrackOption>, requested: String): String? {
         if (requested == QUALITY_AUTO) return null
         qualities.firstOrNull { it.id.equals(requested, ignoreCase = true) }?.let { return it.id }
         qualities.firstOrNull { it.id.startsWith(requested, ignoreCase = true) }?.let { return it.id }
-        val wantedHeight = Regex("(\\d+)p").find(requested)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val wantedHeight = heightRegex.find(requested)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: return null
         return qualities.firstOrNull { option ->
-            val height = Regex("(\\d+)p").find(option.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val height = heightRegex.find(option.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
             height != null && height <= wantedHeight
         }?.id
     }

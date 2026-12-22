@@ -13,6 +13,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 private const val PREFERRED_MAX_HEIGHT = 720
+private val ResolutionRegex = Regex("(\\d+)p")
 
 data class TvDownloadPlan(
     val video: VideoStream,
@@ -151,7 +152,7 @@ private fun compareVideos(a: VideoStream, b: VideoStream): Int {
 }
 
 private fun videoHeight(stream: VideoStream): Int? {
-    return Regex("(\\d+)p").find(stream.getResolution().orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
+    return ResolutionRegex.find(stream.getResolution().orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
         ?: stream.height.takeIf { it > 0 }
 }
 

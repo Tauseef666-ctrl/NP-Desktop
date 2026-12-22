@@ -23,6 +23,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
@@ -54,6 +56,9 @@ import org.schabi.newpipe.util.image.ImageStrategy
  * It reuses the legacy NewPipe extractor and ExoPlayer stack that ships in the app module, so the
  * TV screen is backed by the same engine as the mobile application.
  */
+private val ResolutionRegex = Regex("(\\d+)p")
+private val VideoIdRegex = Regex("(?:v=|youtu\\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})")
+
 object TvRepository {
     private const val SERVICE_ID = 0
     private const val MAX_RELATED = 12
@@ -337,11 +342,18 @@ object TvRepository {
             .distinctBy { it.lowercase(Locale.ROOT) }
             .take(TvFeed.SEARCH_TERMS_IN_FEED)
 
-        val relatedDeferred = watched.map { entry -> async { loadRelated(appContext, entry) } }
-        val channelDeferred = async {
-            channelUrl?.let { loadChannelFeed(appContext, it) }.orEmpty()
+        val signalLimit = Semaphore(2)
+        val relatedDeferred = watched.map { entry ->
+            async { signalLimit.withPermit { loadRelated(appContext, entry) } }
         }
-        val searchDeferred = terms.map { term -> async { loadSearchFeed(appContext, term) } }
+        val channelDeferred = async {
+            signalLimit.withPermit {
+                channelUrl?.let { loadChannelFeed(appContext, it) }.orEmpty()
+            }
+        }
+        val searchDeferred = terms.map { term ->
+            async { signalLimit.withPermit { loadSearchFeed(appContext, term) } }
+        }
 
         val related = relatedDeferred.awaitAll().flatten()
         val channel = channelDeferred.await()
@@ -451,10 +463,7 @@ object TvRepository {
                 "dash=${!info.dashMpdUrl.isNullOrBlank()} hls=${!info.hlsUrl.isNullOrBlank()}"
         )
         val appContext = context.applicationContext
-        val dataSource = PlayerDataSource(
-            appContext,
-            DefaultBandwidthMeter.Builder(appContext).build()
-        )
+        val dataSource = sharedDataSource(appContext)
 
         val videoStreams = ListHelper.getSortedStreamVideosList(
             appContext,
@@ -523,6 +532,12 @@ object TvRepository {
             .filter { it.url != item.url }
             .take(MAX_RELATED)
             .map { it.toContentItem(appContext) }
+        val downloadPlans = selectTvDownloadOptions(info)
+        val downloadUnavailable = if (downloadPlans.isEmpty()) {
+            (selectTvDownload(info) as? TvDownloadResult.Unavailable)?.reason
+        } else {
+            null
+        }
 
         TvPlayback(
             title = info.name?.takeIf { it.isNotBlank() } ?: item.title,
@@ -546,7 +561,9 @@ object TvRepository {
             previewFrames = info.previewFrames ?: emptyList(),
             info = info,
             dataSource = dataSource,
-            appContext = appContext
+            appContext = appContext,
+            downloadPlans = downloadPlans,
+            downloadUnavailable = downloadUnavailable
         )
     }
 
@@ -617,6 +634,20 @@ object TvRepository {
             text.contains("temporarily blocked", ignoreCase = true)
     }
 
+    @Volatile
+    private var sharedPlayerDataSource: PlayerDataSource? = null
+
+    private fun sharedDataSource(context: Context): PlayerDataSource {
+        sharedPlayerDataSource?.let { return it }
+        val appContext = context.applicationContext
+        return synchronized(this) {
+            sharedPlayerDataSource ?: PlayerDataSource(
+                appContext,
+                DefaultBandwidthMeter.Builder(appContext).build()
+            ).also { sharedPlayerDataSource = it }
+        }
+    }
+
     fun invalidateKiosks() {
         kioskCache.clear()
         relatedByUrl.clear()
@@ -650,7 +681,7 @@ object TvRepository {
     }
 
     private fun fallbackThumbnail(url: String): String? {
-        val id = Regex("(?:v=|youtu\\.be/|/shorts/|/live/)([A-Za-z0-9_-]{11})")
+        val id = VideoIdRegex
             .find(url)
             ?.groupValues
             ?.getOrNull(1)
@@ -691,7 +722,9 @@ data class TvPlayback(
     private val info: StreamInfo?,
     private val dataSource: PlayerDataSource?,
     private val appContext: Context,
-    val isLocal: Boolean = false
+    val isLocal: Boolean = false,
+    private val downloadPlans: List<TvDownloadPlan> = emptyList(),
+    private val downloadUnavailable: String? = null
 ) {
     var downloadUnavailableReason: String? = null
         private set
@@ -717,6 +750,14 @@ data class TvPlayback(
      * When nothing is downloadable the reason is stored in [downloadUnavailableReason].
      */
     fun downloadOptions(): List<TvDownloadPlan> {
+        if (downloadPlans.isNotEmpty()) {
+            downloadUnavailableReason = null
+            return downloadPlans
+        }
+        if (downloadUnavailable != null) {
+            downloadUnavailableReason = downloadUnavailable
+            return emptyList()
+        }
         val streamInfo = info ?: return emptyList()
         val options = selectTvDownloadOptions(streamInfo)
         if (options.isNotEmpty()) {
@@ -784,11 +825,11 @@ private fun createResolver(
                 it.resolution.startsWith(playbackQuality, ignoreCase = true)
             }
             if (prefix >= 0) return prefix
-            val wantedHeight = Regex("(\\d+)p").find(playbackQuality)
+            val wantedHeight = ResolutionRegex.find(playbackQuality)
                 ?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (wantedHeight != null) {
                 val lower = sortedVideos.indexOfFirst { video ->
-                    val height = Regex("(\\d+)p").find(video.resolution)
+                    val height = ResolutionRegex.find(video.resolution)
                         ?.groupValues?.getOrNull(1)?.toIntOrNull()
                     height != null && height <= wantedHeight
                 }
@@ -799,7 +840,7 @@ private fun createResolver(
     }
 )
 
-private fun resolutionHeight(resolution: String): Int? = Regex("(\\d+)p").find(resolution)?.groupValues?.getOrNull(1)?.toIntOrNull()
+private fun resolutionHeight(resolution: String): Int? = ResolutionRegex.find(resolution)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
 private fun autoQualityIndex(sortedVideos: List<VideoStream>, maxHeight: Int): Int {
     val index = sortedVideos.indexOfFirst { video ->

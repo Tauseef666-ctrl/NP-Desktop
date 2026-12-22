@@ -72,7 +72,7 @@ open class App :
 
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
-        initACRA()
+        if (BuildConfig.BUILD_TYPE != "tv") initACRA()
     }
 
     override fun onCreate() {
@@ -103,11 +103,12 @@ open class App :
         )
         Localization.initPrettyTime(Localization.resolvePrettyTime())
 
-        BridgeStateSaverInitializer.init(this)
-        StateSaver.init(this)
-        initNotificationChannels()
-
-        ServiceHelper.initServices(this)
+        if (BuildConfig.BUILD_TYPE != "tv") {
+            BridgeStateSaverInitializer.init(this)
+            StateSaver.init(this)
+            initNotificationChannels()
+            ServiceHelper.initServices(this)
+        }
 
         // Initialize image loader
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
@@ -121,19 +122,23 @@ open class App :
             )
         )
 
-        configureRxJavaErrorHandler()
+        if (BuildConfig.BUILD_TYPE != "tv") configureRxJavaErrorHandler()
 
         YoutubeStreamExtractor.setPoTokenProvider(PoTokenProviderImpl)
     }
 
-    override fun newImageLoader(context: Context): ImageLoader = ImageLoader
-        .Builder(this)
-        .logger(if (BuildConfig.DEBUG) DebugLogger() else null)
-        .allowRgb565(getSystemService<ActivityManager>()!!.isLowRamDevice)
-        .crossfade(true)
-        .components {
-            add(OkHttpNetworkFetcherFactory(callFactory = DownloaderImpl.getInstance().client))
-        }.build()
+    override fun newImageLoader(context: Context): ImageLoader {
+        val lowRam = getSystemService<ActivityManager>()?.isLowRamDevice == true
+        val isTv = BuildConfig.BUILD_TYPE == "tv"
+        return ImageLoader
+            .Builder(this)
+            .logger(if (BuildConfig.DEBUG) DebugLogger() else null)
+            .allowRgb565(lowRam || isTv)
+            .crossfade(!isTv && !lowRam)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = DownloaderImpl.getInstance().client))
+            }.build()
+    }
 
     protected open fun getDownloader(): Downloader {
         val downloader = DownloaderImpl.init(null)

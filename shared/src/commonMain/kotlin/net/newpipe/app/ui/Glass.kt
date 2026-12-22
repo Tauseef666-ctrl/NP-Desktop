@@ -6,6 +6,7 @@
 package net.newpipe.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -131,8 +132,16 @@ fun Modifier.liquidGlass(
     val body = Glass.color(alpha)
     val rim = Glass.rim
 
+    if (lite) {
+        // Low-end devices get a single flat fill and solid hairline instead of layered glass.
+        return this
+            .clip(shape)
+            .background(body)
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+    }
+
     var glass = this
-    if (!lite && elevation > 0.dp) {
+    if (elevation > 0.dp) {
         glass = glass.shadow(
             elevation = elevation,
             shape = shape,
@@ -146,18 +155,16 @@ fun Modifier.liquidGlass(
         .clip(shape)
         .drawBehind {
             drawRect(body)
-            if (!lite) {
-                drawRect(Glass.shine)
-                drawRect(Glass.refraction)
-                // A hairline of light just inside the top edge; this is what makes the surface
-                // look like it has thickness rather than being a painted rectangle.
-                drawLine(
-                    brush = Glass.topEdge,
-                    start = Offset(size.width * 0.04f, 1.2f),
-                    end = Offset(size.width * 0.96f, 1.2f),
-                    strokeWidth = 1.2f
-                )
-            }
+            drawRect(Glass.shine)
+            drawRect(Glass.refraction)
+            // A hairline of light just inside the top edge; this is what makes the surface
+            // look like it has thickness rather than being a painted rectangle.
+            drawLine(
+                brush = Glass.topEdge,
+                start = Offset(size.width * 0.04f, 1.2f),
+                end = Offset(size.width * 0.96f, 1.2f),
+                strokeWidth = 1.2f
+            )
         }
         .border(1.dp, rim, shape)
 }

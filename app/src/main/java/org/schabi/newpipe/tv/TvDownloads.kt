@@ -68,11 +68,13 @@ object TvDownloads {
 
     private const val PREFS_NAME = "tv_downloads"
     private const val KEY_ITEMS = "items"
-    private const val PROGRESS_INTERVAL_MS = 450L
+    private const val PROGRESS_INTERVAL_MS = 1_000L
     private const val CONNECT_TIMEOUT_MS = 30_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val BUFFER_SIZE = 64 * 1024
     private val TEMP_SUFFIXES = listOf("part", "video.part", "audio.part", "mux.part")
+    private val INVALID_FILE_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     val states = mutableStateListOf<DownloadState>()
 
@@ -308,35 +310,41 @@ object TvDownloads {
         val state = states.firstOrNull { it.item.sourceUrl == sourceUrl }
         val item = state?.item
         val filePath = item?.filePath ?: activePath
-        if (filePath != null) {
-            val file = File(filePath)
-            file.delete()
-            deleteTempFiles(file)
-        }
-        if (state != null &&
+        val removeHistory = state != null &&
             (state.status == Status.DONE || state.status == Status.FAILED) &&
             item != null && item.filePath.isNotBlank()
-        ) {
-            TvLibrary.removeHistory(app, fileUri(item.filePath))
-        }
-        mainHandler.post {
-            states.removeAll { it.item.sourceUrl == sourceUrl }
-            persist(app)
+        scope.launch {
+            if (filePath != null) {
+                val file = File(filePath)
+                file.delete()
+                deleteTempFiles(file)
+            }
+            if (removeHistory && item != null) {
+                TvLibrary.removeHistory(app, fileUri(item.filePath))
+            }
+            mainHandler.post {
+                states.removeAll { it.item.sourceUrl == sourceUrl }
+                persist(app)
+            }
         }
     }
 
     fun clearFinished(context: Context) {
         val toRemove = states.filter { it.status == Status.DONE }
-        toRemove.forEach {
-            File(it.item.filePath).delete()
-            deleteTempFiles(File(it.item.filePath))
-            TvLibrary.removeHistory(context, fileUri(it.item.filePath))
-        }
+        if (toRemove.isEmpty()) return
         val urls = toRemove.map { it.item.sourceUrl }.toSet()
         val app = context.applicationContext
-        mainHandler.post {
-            states.removeAll { it.item.sourceUrl in urls && it.status == Status.DONE }
-            persist(app)
+        scope.launch {
+            toRemove.forEach {
+                val file = File(it.item.filePath)
+                file.delete()
+                deleteTempFiles(file)
+                TvLibrary.removeHistory(app, fileUri(it.item.filePath))
+            }
+            mainHandler.post {
+                states.removeAll { it.item.sourceUrl in urls && it.status == Status.DONE }
+                persist(app)
+            }
         }
     }
 
@@ -485,7 +493,7 @@ object TvDownloads {
         val snippet = if (body == null) {
             ""
         } else {
-            String(body, Charsets.UTF_8).replace(Regex("\\s+"), " ").trim().take(160)
+            String(body, Charsets.UTF_8).replace(WHITESPACE_REGEX, " ").trim().take(160)
         }
         val base = "Download failed (HTTP ${e.responseCode})"
         return if (snippet.isBlank()) base else "$base: $snippet"
@@ -601,7 +609,7 @@ object TvDownloads {
     }
 
     private fun sanitizeFileName(name: String): String {
-        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.', ' ')
+        val cleaned = name.replace(INVALID_FILE_CHARS, "_").trim('.', ' ')
         return cleaned.ifBlank { "video" }
     }
 

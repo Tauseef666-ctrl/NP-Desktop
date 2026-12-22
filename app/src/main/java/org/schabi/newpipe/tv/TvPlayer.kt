@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,6 +94,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.google.android.exoplayer2.C
+import com.google.android.exoplayer2.DefaultLoadControl
 import com.google.android.exoplayer2.ExoPlayer
 import com.google.android.exoplayer2.PlaybackException
 import com.google.android.exoplayer2.Player
@@ -115,6 +118,13 @@ import org.schabi.newpipe.extractor.stream.Frameset
 
 private val ScrubPreviewWidth = 156.dp
 private val ScrubPreviewHeight = 88.dp
+private val ResolutionRegex = Regex("(\\d+)p")
+private val OverlayTopScrim = Brush.verticalGradient(
+    listOf(Color(0xF205070D), Color(0x9905070D), Color.Transparent)
+)
+private val OverlayBottomScrim = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0xCC05070D), Color(0xF205070D))
+)
 
 private enum class PlayerSettingCategory(val title: String) {
     QUALITY("Quality"),
@@ -146,6 +156,11 @@ fun WatchScreen(
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 25_000, 1_000, 2_000)
+                    .build()
+            )
             .build()
             .apply { volume = 1f }
     }
@@ -181,6 +196,7 @@ fun WatchScreen(
     var statsVisible by remember(item.url) { mutableStateOf(false) }
     var scrubFocus by remember(item.url) { mutableStateOf(false) }
     var railFocused by remember(item.url) { mutableStateOf(false) }
+    var toolbarControlFocused by remember(item.url) { mutableStateOf(false) }
     var downloadChoices by remember(item.url) { mutableStateOf<List<TvDownloadPlan>?>(null) }
     var relatedItems by remember(item.url) { mutableStateOf<List<ContentItem>>(emptyList()) }
     var relatedNextPage by remember(item.url) { mutableStateOf<Page?>(null) }
@@ -190,12 +206,15 @@ fun WatchScreen(
     var relatedStarted by remember(item.url) { mutableStateOf(false) }
     var relatedRequestToken by remember(item.url) { mutableIntStateOf(0) }
     val relatedExpanded = remember(item.url) { mutableSetOf<String>() }
-    val downloadState = TvDownloads.states.firstOrNull { it.item.sourceUrl == item.url }
+    val downloadState by remember(item.url) {
+        derivedStateOf { TvDownloads.states.firstOrNull { it.item.sourceUrl == item.url } }
+    }
 
     val rootFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
     val railFirstFocus = remember { FocusRequester() }
+    val railListState = remember(item.url) { LazyListState() }
 
     fun showControls() {
         controlsVisible = true
@@ -244,12 +263,24 @@ fun WatchScreen(
         relatedLoading = true
         relatedError = null
         scope.launch {
+            fun appendRelated(incoming: List<ContentItem>): Boolean {
+                val remaining = 60 - relatedItems.size
+                if (remaining <= 0) return false
+                val added = TvPaging.mergeUnique(
+                    relatedItems,
+                    incoming,
+                    excludeUrl = currentUrl
+                ).take(remaining)
+                if (added.isEmpty()) return false
+                relatedItems = relatedItems + added
+                return true
+            }
             try {
                 var addedAny = false
-                if (!relatedStarted || relatedNextPage != null) {
+                if (relatedItems.size < 60 && (!relatedStarted || relatedNextPage != null)) {
                     var page = if (relatedStarted) relatedNextPage else null
                     var attempts = 0
-                    while (attempts < 3) {
+                    while (attempts < 3 && relatedItems.size < 60) {
                         if (relatedRequestToken != token) return@launch
                         val result = TvRepository.relatedPage(
                             context = context,
@@ -260,15 +291,7 @@ fun WatchScreen(
                         if (relatedRequestToken != token) return@launch
                         relatedStarted = true
                         attempts += 1
-                        val added = TvPaging.mergeUnique(
-                            relatedItems,
-                            result.items,
-                            excludeUrl = currentUrl
-                        )
-                        if (added.isNotEmpty()) {
-                            relatedItems = relatedItems + added
-                            addedAny = true
-                        }
+                        if (appendRelated(result.items)) addedAny = true
                         relatedNextPage = result.nextPage
                         page = result.nextPage
                         if (result.nextPage == null || addedAny) break
@@ -276,30 +299,24 @@ fun WatchScreen(
                 }
                 if (!addedAny && relatedNextPage == null) {
                     // Search suggestions are exhausted: expand a suggested video instead.
-                    while (relatedRequestToken == token) {
+                    while (relatedRequestToken == token && relatedItems.size < 60) {
                         val seed = relatedItems.firstOrNull {
                             it.url != currentUrl && it.url !in relatedExpanded
                         } ?: break
                         relatedExpanded += seed.url
                         val more = TvRepository.relatedForSeed(context, seed.url)
                         if (relatedRequestToken != token) return@launch
-                        val added = TvPaging.mergeUnique(
-                            relatedItems,
-                            more,
-                            excludeUrl = currentUrl
-                        )
-                        if (added.isNotEmpty()) {
-                            relatedItems = relatedItems + added
+                        if (appendRelated(more)) {
                             addedAny = true
                             break
                         }
                     }
                 }
-                relatedDone = (
-                    relatedNextPage == null && relatedItems.size < 60 &&
-                        relatedItems.all { it.url == currentUrl || it.url in relatedExpanded }
-                    ) ||
-                    relatedItems.size >= 60
+                relatedDone = relatedItems.size >= 60 ||
+                    (
+                        relatedNextPage == null &&
+                            relatedItems.all { it.url == currentUrl || it.url in relatedExpanded }
+                        )
                 relatedError = null
             } catch (e: CancellationException) {
                 throw e
@@ -436,7 +453,7 @@ fun WatchScreen(
 
     fun qualityPreferenceFor(optionId: String): String {
         if (optionId == TvSettings.QUALITY_AUTO) return TvSettings.QUALITY_AUTO
-        val height = Regex("(\\d+)p").find(optionId)?.groupValues?.getOrNull(1)
+        val height = ResolutionRegex.find(optionId)?.groupValues?.getOrNull(1)
         return TvSettings.qualityPresets.firstOrNull { it.id == optionId }?.id
             ?: TvSettings.qualityPresets.firstOrNull { it.id == "${height}p" }?.id
             ?: optionId
@@ -583,12 +600,16 @@ fun WatchScreen(
         }
     }
 
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(exoPlayer, controlsVisible, statsVisible) {
+        positionMs = exoPlayer.currentPosition.coerceAtLeast(0)
+        bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(positionMs)
+        durationMs = exoPlayer.duration.takeIf { it > 0 } ?: 0L
+        if (!controlsVisible && !statsVisible) return@LaunchedEffect
         while (true) {
+            delay(500)
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0)
             bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(positionMs)
             durationMs = exoPlayer.duration.takeIf { it > 0 } ?: 0L
-            delay(500)
         }
     }
 
@@ -610,13 +631,16 @@ fun WatchScreen(
         ended,
         scrubFocus,
         railFocused,
+        toolbarControlFocused,
         item.url
     ) {
         if (controlsVisible && playing && !menuOpen && downloadChoices == null &&
-            !ended && !scrubFocus && !railFocused
+            !ended && !scrubFocus && !railFocused && !toolbarControlFocused
         ) {
             delay(4_500)
-            if (!menuOpen && downloadChoices == null && !scrubFocus && !railFocused) {
+            if (!menuOpen && downloadChoices == null && !scrubFocus && !railFocused &&
+                !toolbarControlFocused
+            ) {
                 controlsVisible = false
             }
         }
@@ -631,7 +655,8 @@ fun WatchScreen(
         statsVisible,
         autoQueue,
         scrubFocus,
-        railFocused
+        railFocused,
+        activityTick
     ) {
         if (ended && autoQueue && !menuOpen && downloadChoices == null && !statsVisible &&
             !scrubFocus && !railFocused
@@ -649,24 +674,24 @@ fun WatchScreen(
     val fatalError = error ?: playbackError
 
     LaunchedEffect(controlsVisible, playback, error, playbackError, menuOpen, downloadChoices) {
-        delay(80)
-        if (menuOpen || downloadChoices != null) return@LaunchedEffect
-        if (controlsVisible && playback != null && error == null && playbackError == null &&
-            !railFocused && !scrubFocus
-        ) {
-            runCatching { playFocus.requestFocus() }
-        } else if (fatalError == null) {
+        if (menuOpen || downloadChoices != null || fatalError != null) return@LaunchedEffect
+        if (controlsVisible && playback != null) {
+            if (!railFocused && !scrubFocus) {
+                playFocus.requestFocusWhenReady()
+            }
+        } else {
             if (!controlsVisible) {
                 scrubFocus = false
                 railFocused = false
             }
-            runCatching { rootFocus.requestFocus() }
+            rootFocus.requestFocusWhenReady()
         }
     }
 
     BackHandler(
         enabled = downloadChoices == null &&
             fatalError == null &&
+            playback != null &&
             (menuOpen || controlsVisible || statsVisible || railFocused)
     ) {
         when {
@@ -682,47 +707,56 @@ fun WatchScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocus)
-            .focusable(enabled = !menuOpen && downloadChoices == null)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (fatalError != null) return@onPreviewKeyEvent false
+                if (controlsVisible) activityTick += 1
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_MEDIA_PLAY,
                     KeyEvent.KEYCODE_MEDIA_PAUSE,
                     KeyEvent.KEYCODE_HEADSETHOOK -> {
-                        togglePlay()
-                        true
+                        if (menuOpen) {
+                            false
+                        } else {
+                            togglePlay()
+                            true
+                        }
                     }
 
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        seekBy(seekStepMs)
-                        true
+                        if (menuOpen || scrubFocus) {
+                            false
+                        } else {
+                            seekBy(seekStepMs)
+                            true
+                        }
                     }
 
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        seekBy(-seekStepMs)
-                        true
+                        if (menuOpen || scrubFocus) {
+                            false
+                        } else {
+                            seekBy(-seekStepMs)
+                            true
+                        }
                     }
 
                     KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                        playNext()
+                        if (menuOpen) false else playNext()
                     }
 
                     KeyEvent.KEYCODE_MENU,
                     KeyEvent.KEYCODE_SETTINGS -> {
-                        if (fatalError == null) {
-                            if (menuOpen) closeMenu() else openMenu()
-                        }
+                        if (menuOpen) closeMenu() else openMenu()
                         true
                     }
 
                     KeyEvent.KEYCODE_INFO -> {
-                        if (fatalError == null) {
-                            if (controlsVisible) {
-                                if (menuOpen) closeMenu() else openMenu()
-                            } else {
-                                showControls()
-                            }
+                        if (controlsVisible) {
+                            if (menuOpen) closeMenu() else openMenu()
+                        } else {
+                            showControls()
                         }
                         true
                     }
@@ -745,22 +779,25 @@ fun WatchScreen(
                             showControls()
                             scope.launch {
                                 withFrameNanos { }
-                                runCatching { playFocus.requestFocus() }
+                                playFocus.requestFocusWhenReady()
                             }
                             true
                         } else if (!controlsVisible) {
                             showControls()
                             true
+                        } else if (relatedItems.isNotEmpty() || relatedError != null) {
+                            showControls()
+                            scope.launch {
+                                railListState.scrollToItem(0)
+                                railFirstFocus.requestFocusWhenReady()
+                            }
+                            true
                         } else if (scrubFocus) {
                             scope.launch {
                                 withFrameNanos { }
-                                runCatching { playFocus.requestFocus() }
+                                playFocus.requestFocusWhenReady()
                             }
                             activityTick += 1
-                            true
-                        } else if (fatalError == null && relatedItems.isNotEmpty()) {
-                            showControls()
-                            runCatching { railFirstFocus.requestFocus() }
                             true
                         } else {
                             false
@@ -775,7 +812,7 @@ fun WatchScreen(
                                 showControls()
                                 scope.launch {
                                     withFrameNanos { }
-                                    runCatching { playFocus.requestFocus() }
+                                    playFocus.requestFocusWhenReady()
                                 }
                                 true
                             }
@@ -792,6 +829,10 @@ fun WatchScreen(
                     else -> false
                 }
             }
+            .focusable(
+                enabled = !menuOpen && downloadChoices == null &&
+                    (!controlsVisible || playback == null || fatalError != null)
+            )
     ) {
         Box(
             modifier = Modifier
@@ -825,12 +866,13 @@ fun WatchScreen(
                     }
                 },
                 update = { playerView ->
-                    playerView.player = exoPlayer
-                    playerView.resizeMode = when (fitMode) {
+                    if (playerView.player !== exoPlayer) playerView.player = exoPlayer
+                    val resizeMode = when (fitMode) {
                         TvSettings.FIT_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         TvSettings.FIT_STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
+                    if (playerView.resizeMode != resizeMode) playerView.resizeMode = resizeMode
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -917,9 +959,11 @@ fun WatchScreen(
                     relatedLoading = relatedLoading,
                     relatedError = relatedError,
                     railFirstFocus = railFirstFocus,
+                    railListState = railListState,
                     onLoadMoreRelated = { loadMoreRelated() },
                     onSelectRelated = onSelectRelated,
-                    onRailFocusChanged = { focused -> railFocused = focused }
+                    onRailFocusChanged = { focused -> railFocused = focused },
+                    onToolbarFocusChanged = { toolbarControlFocused = it }
                 )
             }
 
@@ -1156,18 +1200,18 @@ private fun PlayerDownloadDialog(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Press Back to cancel",
-                    color = Color.White.copy(alpha = 0.42f),
-                    fontSize = 9.5.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp)
-                )
+                Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                    PlayerMenuRow(
+                        title = "Cancel",
+                        value = "Return to video",
+                        onClick = onDismiss
+                    )
+                }
             }
         }
     }
     LaunchedEffect(options) {
-        delay(80)
-        runCatching { optionFocus.requestFocus() }
+        if (options.isNotEmpty()) optionFocus.requestFocusWhenReady()
     }
 }
 
@@ -1189,9 +1233,9 @@ private fun UpNextRail(
     onSelect: (ContentItem) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     firstFocusRequester: FocusRequester?,
+    listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
-    val listState = rememberLazyListState()
     val loadMore by rememberUpdatedState(onLoadMore)
     DisposableEffect(Unit) {
         onDispose { onFocusChanged(false) }
@@ -1234,15 +1278,15 @@ private fun UpNextRail(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .onFocusChanged { onFocusChanged(it.hasFocus) },
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(items, key = { index, related -> "${related.url}#$index" }) { index, related ->
+            itemsIndexed(items, key = { _, related -> related.url }) { index, related ->
                 RelatedVideoCard(
                     item = related,
                     onClick = { onSelect(related) },
-                    onFocusChanged = onFocusChanged,
                     focusRequester = if (index == 0) firstFocusRequester else null
                 )
             }
@@ -1277,14 +1321,22 @@ private fun UpNextRail(
                             .fillMaxHeight(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "Couldn't load more suggestions",
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 9.sp,
-                            lineHeight = 12.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Couldn't load more suggestions",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            TvActionButton(
+                                label = "Retry",
+                                onClick = onLoadMore,
+                                focusRequester = if (items.isEmpty()) firstFocusRequester else null
+                            )
+                        }
                     }
                 }
             }
@@ -1296,7 +1348,6 @@ private fun UpNextRail(
 private fun RelatedVideoCard(
     item: ContentItem,
     onClick: () -> Unit,
-    onFocusChanged: (Boolean) -> Unit,
     focusRequester: FocusRequester? = null
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1327,7 +1378,6 @@ private fun RelatedVideoCard(
                 color = if (focused) Color.White else Color.White.copy(alpha = 0.12f),
                 shape = shape
             )
-            .onFocusChanged { onFocusChanged(it.isFocused) }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -1423,9 +1473,11 @@ private fun PlayerOverlay(
     relatedLoading: Boolean,
     relatedError: String?,
     railFirstFocus: FocusRequester,
+    railListState: LazyListState,
     onLoadMoreRelated: () -> Unit,
     onSelectRelated: (ContentItem) -> Unit,
     onRailFocusChanged: (Boolean) -> Unit,
+    onToolbarFocusChanged: (Boolean) -> Unit,
     playFocus: FocusRequester,
     seekFocus: FocusRequester,
     onTogglePlay: () -> Unit,
@@ -1445,8 +1497,22 @@ private fun PlayerOverlay(
         (playback?.durationSeconds ?: 0L) * 1000
     }
     var seekFocused by remember { mutableStateOf(false) }
+    var focusedControl by remember { mutableStateOf<String?>(null) }
+    fun reportFocus(id: String, focused: Boolean) {
+        val next = when {
+            focused -> id
+            focusedControl == id -> null
+            else -> focusedControl
+        }
+        focusedControl = next
+        onToolbarFocusChanged(next != null && next != "play")
+    }
     DisposableEffect(Unit) {
-        onDispose { onSeekFocusChanged(false) }
+        onDispose {
+            onSeekFocusChanged(false)
+            onRailFocusChanged(false)
+            onToolbarFocusChanged(false)
+        }
     }
     val timeLabel = when {
         effectiveDurationMs > 0 -> formatDuration(effectiveDurationMs / 1000)
@@ -1494,11 +1560,7 @@ private fun PlayerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xF205070D), Color(0x9905070D), Color.Transparent)
-                    )
-                )
+                .background(OverlayTopScrim)
                 .padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 28.dp)
         ) {
             Row(
@@ -1575,11 +1637,7 @@ private fun PlayerOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color(0xCC05070D), Color(0xF205070D))
-                    )
-                )
+                .background(OverlayBottomScrim)
                 .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 10.dp)
         ) {
             if (relatedItems.isNotEmpty() || relatedLoading || relatedError != null) {
@@ -1591,6 +1649,7 @@ private fun PlayerOverlay(
                     onSelect = onSelectRelated,
                     onFocusChanged = onRailFocusChanged,
                     firstFocusRequester = railFirstFocus,
+                    listState = railListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(148.dp)
@@ -1663,14 +1722,16 @@ private fun PlayerOverlay(
                     },
                     onClick = onTogglePlay,
                     focusRequester = playFocus,
-                    primary = true
+                    primary = true,
+                    onFocusChanged = { reportFocus("play", it) }
                 )
                 if (hasRelated) {
                     Spacer(modifier = Modifier.width(7.dp))
                     PlayerIconButton(
                         label = "Next",
                         icon = R.drawable.ic_next,
-                        onClick = onNext
+                        onClick = onNext,
+                        onFocusChanged = { reportFocus("next", it) }
                     )
                 }
                 if (!isLocal) {
@@ -1679,7 +1740,8 @@ private fun PlayerOverlay(
                         label = downloadLabel,
                         icon = R.drawable.ic_file_download,
                         active = downloadActive,
-                        onClick = onDownload
+                        onClick = onDownload,
+                        onFocusChanged = { reportFocus("download", it) }
                     )
                 }
                 Spacer(modifier = Modifier.width(7.dp))
@@ -1687,40 +1749,46 @@ private fun PlayerOverlay(
                     label = "Captions",
                     icon = R.drawable.ic_subtitles,
                     active = captionId != TvSettings.CAPTIONS_OFF,
-                    onClick = { onOpenMenu(PlayerSettingCategory.CAPTIONS) }
+                    onClick = { onOpenMenu(PlayerSettingCategory.CAPTIONS) },
+                    onFocusChanged = { reportFocus("captions", it) }
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 PlayerIconButton(
                     label = "Auto queue",
                     icon = R.drawable.ic_playlist_play,
                     active = autoQueue,
-                    onClick = onToggleAutoQueue
+                    onClick = onToggleAutoQueue,
+                    onFocusChanged = { reportFocus("auto_queue", it) }
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 PlayerIconButton(
                     label = "Repeat",
                     icon = R.drawable.ic_repeat,
                     active = repeatOne,
-                    onClick = onToggleRepeat
+                    onClick = onToggleRepeat,
+                    onFocusChanged = { reportFocus("repeat", it) }
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 PlayerIconButton(
                     label = "Speed",
                     icon = R.drawable.ic_speed,
-                    onClick = { onOpenMenu(PlayerSettingCategory.SPEED) }
+                    onClick = { onOpenMenu(PlayerSettingCategory.SPEED) },
+                    onFocusChanged = { reportFocus("speed", it) }
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 PlayerIconButton(
                     label = "Stats for nerds",
                     icon = R.drawable.ic_info_outline,
                     active = statsVisible,
-                    onClick = onToggleStats
+                    onClick = onToggleStats,
+                    onFocusChanged = { reportFocus("stats", it) }
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 PlayerIconButton(
                     label = "Settings",
                     icon = R.drawable.ic_settings,
-                    onClick = { onOpenMenu(null) }
+                    onClick = { onOpenMenu(null) },
+                    onFocusChanged = { reportFocus("settings", it) }
                 )
             }
         }
@@ -1742,6 +1810,9 @@ private fun PlayerSeekBar(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     LaunchedEffect(focused) { onFocusChanged(focused) }
+    DisposableEffect(Unit) {
+        onDispose { onFocusChanged(false) }
+    }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(scrubMs) {
         if (scrubMs != null) {
@@ -1927,7 +1998,8 @@ private fun PlayerIconButton(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     primary: Boolean = false,
-    active: Boolean = false
+    active: Boolean = false,
+    onFocusChanged: ((Boolean) -> Unit)? = null
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -1969,6 +2041,9 @@ private fun PlayerIconButton(
         )
     if (focusRequester != null) {
         buttonModifier = buttonModifier.focusRequester(focusRequester)
+    }
+    if (onFocusChanged != null) {
+        buttonModifier = buttonModifier.onFocusChanged { onFocusChanged(it.isFocused) }
     }
     Box(
         modifier = buttonModifier.clickable(
@@ -2053,11 +2128,9 @@ private fun PlayerSettingsMenu(
                 val focusers = remember {
                     PlayerSettingCategory.entries.associateWith { FocusRequester() }
                 }
+                val statsFocus = remember { FocusRequester() }
                 LaunchedEffect(Unit) {
-                    delay(70)
-                    runCatching {
-                        (focusers[lastCategory] ?: focusers.values.first()).requestFocus()
-                    }
+                    (focusers[lastCategory] ?: focusers.values.first()).requestFocusWhenReady()
                 }
                 Column(
                     modifier = Modifier.padding(horizontal = 10.dp).fillMaxWidth(),
@@ -2075,6 +2148,7 @@ private fun PlayerSettingsMenu(
                     PlayerMenuRow(
                         title = "Stats for nerds",
                         value = if (statsVisible) "On" else "Off",
+                        focusRequester = statsFocus,
                         onClick = onToggleStats
                     )
                 }
@@ -2151,8 +2225,7 @@ private fun PlayerSettingsMenu(
                         initialFirstVisibleItemIndex = (selectedIndex - 2).coerceAtLeast(0)
                     )
                     LaunchedEffect(activeCategory) {
-                        delay(80)
-                        runCatching { optionFocus.requestFocus() }
+                        if (options.isNotEmpty()) optionFocus.requestFocusWhenReady()
                     }
                     LazyColumn(
                         state = listState,
@@ -2383,8 +2456,7 @@ private fun friendlyPlaybackError(raw: String): String {
 private fun WatchError(message: String, onRetry: () -> Unit) {
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(message) {
-        delay(90)
-        runCatching { retryFocus.requestFocus() }
+        retryFocus.requestFocusWhenReady()
     }
     Box(
         modifier = Modifier.fillMaxSize().background(Color(0xE605070D)),

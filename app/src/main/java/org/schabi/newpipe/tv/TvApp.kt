@@ -5,6 +5,7 @@
 
 package org.schabi.newpipe.tv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.view.KeyEvent
@@ -51,9 +52,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -61,20 +59,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -82,21 +83,15 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -108,12 +103,21 @@ import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
+import net.newpipe.app.preferences.PerformanceProfile
+import net.newpipe.app.ui.LocalPerformanceProfile
 import net.newpipe.app.ui.glassCard
 import net.newpipe.app.ui.glassPanel
 import net.newpipe.app.util.formatDuration
@@ -228,30 +232,50 @@ class TvHomeState {
             shelves = emptyList()
             TvRepository.invalidateKiosks()
         }
-        for (def in TvKiosks.homeShelves) {
-            try {
-                val page = TvRepository.kioskPage(context, def.id)
-                if (page.items.isNotEmpty()) {
-                    shelves = shelves.filterNot { it.id == def.id } +
-                        TvShelf(def.id, def.title, page.items)
-                    error = null
+        val previous = shelves.associateBy { it.id }
+        val kioskLimit = Semaphore(3)
+        val results = coroutineScope {
+            TvKiosks.homeShelves.map { def ->
+                async {
+                    kioskLimit.withPermit {
+                        try {
+                            TvRepository.kioskPage(context, def.id) to null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null to (
+                                e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                            )
+                        }
+                    }
                 }
-                seenByKiosk[def.id] = page.items.mapTo(mutableSetOf()) { it.url }
-                val next = page.nextPage
-                if (next != null) {
-                    cursors[def.id] = KioskCursor(next, page.mode)
-                } else if (page.mode == TvKioskMode.DIRECT) {
-                    cursors[def.id] = KioskCursor(null, TvKioskMode.SEARCH)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (shelves.isEmpty()) {
-                    error = e.message?.takeIf { it.isNotBlank() }
-                        ?: e.javaClass.simpleName
-                }
+            }.awaitAll()
+        }
+        val loaded = LinkedHashMap<String, TvShelf>()
+        var lastError: String? = null
+        results.forEachIndexed { index, (page, failure) ->
+            val def = TvKiosks.homeShelves[index]
+            if (page == null) {
+                previous[def.id]?.let { loaded[def.id] = it }
+                lastError = lastError ?: failure
+                return@forEachIndexed
+            }
+            if (page.items.isNotEmpty()) {
+                loaded[def.id] = TvShelf(def.id, def.title, page.items)
+            } else {
+                previous[def.id]?.let { loaded[def.id] = it }
+            }
+            seenByKiosk[def.id] = page.items.mapTo(mutableSetOf()) { it.url }
+            val next = page.nextPage
+            if (next != null) {
+                cursors[def.id] = KioskCursor(next, page.mode)
+            } else if (page.mode == TvKioskMode.DIRECT) {
+                cursors[def.id] = KioskCursor(null, TvKioskMode.SEARCH)
             }
         }
+        shelves = TvKiosks.homeShelves.mapNotNull { loaded[it.id] } +
+            loaded.values.filter { shelf -> TvKiosks.homeShelves.none { it.id == shelf.id } }
+        error = if (shelves.isEmpty()) lastError else null
         canLoadMore = cursors.isNotEmpty()
         if (shelves.isEmpty() && error == null) {
             error = "No videos were returned. Check the network connection and try again."
@@ -260,7 +284,12 @@ class TvHomeState {
         revision += 1
     }
 
-    suspend fun loadMore(context: Context) = loadMutex.withLock {
+    suspend fun loadMore(context: Context) {
+        if (loading || loadingMore || cursors.isEmpty()) return
+        loadMoreLocked(context)
+    }
+
+    private suspend fun loadMoreLocked(context: Context) = loadMutex.withLock {
         if (loading || loadingMore || cursors.isEmpty()) return@withLock
         loadingMore = true
         loadMoreError = null
@@ -334,6 +363,15 @@ fun TvApp() {
     val homeState = remember { TvHomeState() }
     val searchState = remember { TvSearchState() }
     var stack by remember { mutableStateOf<List<TvScreen>>(listOf(TvScreen.Home)) }
+    val saveableStateHolder = rememberSaveableStateHolder()
+    val activityManager = remember(context) {
+        context.getSystemService(ActivityManager::class.java)
+    }
+    val performanceProfile = remember(activityManager) {
+        val lowEnd = activityManager?.isLowRamDevice == true ||
+            (activityManager?.memoryClass ?: 512) <= 384
+        if (lowEnd) PerformanceProfile.LITE else PerformanceProfile.FULL
+    }
 
     LaunchedEffect(Unit) {
         homeState.load(context)
@@ -348,6 +386,7 @@ fun TvApp() {
             TvAction.Home -> listOf(TvScreen.Home)
 
             TvAction.Search -> if (stack.lastOrNull() is TvScreen.Search) {
+                searchState.focusRequest = true
                 stack
             } else {
                 searchState.focusRequest = true
@@ -391,61 +430,76 @@ fun TvApp() {
     }
 
     MaterialTheme(colorScheme = TvColors) {
-        TvAmbientBackground {
+        CompositionLocalProvider(LocalPerformanceProfile provides performanceProfile) {
             val current = stack.last()
             if (current is TvScreen.Watch) {
-                WatchScreen(
-                    item = current.item,
-                    onSelectRelated = { related ->
-                        stack = stack.dropLast(1) + TvScreen.Watch(related)
-                    }
-                )
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                    WatchScreen(
+                        item = current.item,
+                        onSelectRelated = { related ->
+                            stack = stack.dropLast(1) + TvScreen.Watch(related)
+                        }
+                    )
+                }
             } else {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    TvSidebar(current = current, onAction = ::navigate)
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        when (current) {
-                            TvScreen.Home -> HomeScreen(
-                                state = homeState,
-                                onOpen = { item -> stack = stack + TvScreen.Watch(item) },
-                                onAction = ::navigate,
-                                onRetry = {
-                                    scope.launch { homeState.load(context, force = true) }
+                TvAmbientBackground {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        TvSidebar(current = current, onAction = ::navigate)
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            val screenKey = when (current) {
+                                TvScreen.Home -> "home"
+                                TvScreen.Search -> "search"
+                                TvScreen.Settings -> "settings"
+                                TvScreen.Downloads -> "downloads"
+                                is TvScreen.Browse -> "browse:${current.kioskId}"
+                                is TvScreen.Library -> "library:${current.kind.name}"
+                                is TvScreen.Watch -> "watch"
+                            }
+                            saveableStateHolder.SaveableStateProvider(screenKey) {
+                                when (current) {
+                                    TvScreen.Home -> HomeScreen(
+                                        state = homeState,
+                                        onOpen = { item -> stack = stack + TvScreen.Watch(item) },
+                                        onAction = ::navigate,
+                                        onRetry = {
+                                            scope.launch { homeState.load(context, force = true) }
+                                        }
+                                    )
+
+                                    is TvScreen.Browse -> BrowseScreen(
+                                        kiosk = TvKiosks.byId(current.kioskId),
+                                        onOpen = { item -> stack = stack + TvScreen.Watch(item) },
+                                        onAction = ::navigate
+                                    )
+
+                                    TvScreen.Search -> SearchScreen(
+                                        state = searchState,
+                                        onOpen = { item -> stack = stack + TvScreen.Watch(item) }
+                                    )
+
+                                    TvScreen.Settings -> SettingsScreen(
+                                        onAction = ::navigate,
+                                        onFeedChanged = {
+                                            TvSettings.applyContentSettings(context)
+                                            TvRepository.invalidateKiosks()
+                                            scope.launch { homeState.load(context, force = true) }
+                                        }
+                                    )
+
+                                    is TvScreen.Library -> LibraryScreen(
+                                        kind = current.kind,
+                                        onOpen = { item -> stack = stack + TvScreen.Watch(item) },
+                                        onAction = ::navigate
+                                    )
+
+                                    TvScreen.Downloads -> DownloadsScreen(
+                                        onOpen = { item -> stack = stack + TvScreen.Watch(item) },
+                                        onAction = ::navigate
+                                    )
+
+                                    is TvScreen.Watch -> Unit
                                 }
-                            )
-
-                            is TvScreen.Browse -> BrowseScreen(
-                                kiosk = TvKiosks.byId(current.kioskId),
-                                onOpen = { item -> stack = stack + TvScreen.Watch(item) },
-                                onAction = ::navigate
-                            )
-
-                            TvScreen.Search -> SearchScreen(
-                                state = searchState,
-                                onOpen = { item -> stack = stack + TvScreen.Watch(item) }
-                            )
-
-                            TvScreen.Settings -> SettingsScreen(
-                                onAction = ::navigate,
-                                onFeedChanged = {
-                                    TvSettings.applyContentSettings(context)
-                                    TvRepository.invalidateKiosks()
-                                    scope.launch { homeState.load(context, force = true) }
-                                }
-                            )
-
-                            is TvScreen.Library -> LibraryScreen(
-                                kind = current.kind,
-                                onOpen = { item -> stack = stack + TvScreen.Watch(item) },
-                                onAction = ::navigate
-                            )
-
-                            TvScreen.Downloads -> DownloadsScreen(
-                                onOpen = { item -> stack = stack + TvScreen.Watch(item) },
-                                onAction = ::navigate
-                            )
-
-                            is TvScreen.Watch -> Unit
+                            }
                         }
                     }
                 }
@@ -456,60 +510,58 @@ fun TvApp() {
 
 @Composable
 private fun TvAmbientBackground(content: @Composable BoxScope.() -> Unit) {
-    Box(
-        modifier = Modifier
+    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
+    val modifier = if (lite) {
+        Modifier.fillMaxSize().background(Color(0xFF05070D))
+    } else {
+        Modifier
             .fillMaxSize()
             .background(Color(0xFF05070D))
-            .drawBehind {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFF070A13),
-                            Color(0xFF0B1020),
-                            Color(0xFF101625)
-                        ),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height)
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0x664870D9),
-                            Color(0x224870D9),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.82f, size.height * 0.08f),
-                        radius = size.width * 0.62f
+            .drawWithCache {
+                val linear = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF070A13),
+                        Color(0xFF0B1020),
+                        Color(0xFF101625)
                     ),
-                    radius = size.width * 0.62f,
-                    center = Offset(size.width * 0.82f, size.height * 0.08f)
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0x55C2253A),
-                            Color(0x22C2253A),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.2f, size.height * 0.96f),
-                        radius = size.width * 0.58f
+                val blueCenter = Offset(size.width * 0.82f, size.height * 0.08f)
+                val blue = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0x664870D9),
+                        Color(0x224870D9),
+                        Color.Transparent
                     ),
-                    radius = size.width * 0.58f,
-                    center = Offset(size.width * 0.2f, size.height * 0.96f)
+                    center = blueCenter,
+                    radius = size.width * 0.62f
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x332E8C8C), Color.Transparent),
-                        center = Offset(size.width * 0.55f, size.height * 0.55f),
-                        radius = size.width * 0.45f
+                val redCenter = Offset(size.width * 0.2f, size.height * 0.96f)
+                val red = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0x55C2253A),
+                        Color(0x22C2253A),
+                        Color.Transparent
                     ),
-                    radius = size.width * 0.45f,
-                    center = Offset(size.width * 0.55f, size.height * 0.55f)
+                    center = redCenter,
+                    radius = size.width * 0.58f
                 )
-            },
-        content = content
-    )
+                val tealCenter = Offset(size.width * 0.55f, size.height * 0.55f)
+                val teal = Brush.radialGradient(
+                    colors = listOf(Color(0x332E8C8C), Color.Transparent),
+                    center = tealCenter,
+                    radius = size.width * 0.45f
+                )
+                onDrawBehind {
+                    drawRect(brush = linear)
+                    drawCircle(brush = blue, radius = size.width * 0.62f, center = blueCenter)
+                    drawCircle(brush = red, radius = size.width * 0.58f, center = redCenter)
+                    drawCircle(brush = teal, radius = size.width * 0.45f, center = tealCenter)
+                }
+            }
+    }
+    Box(modifier = modifier, content = content)
 }
 
 @Composable
@@ -926,8 +978,12 @@ private fun HomeScreen(
     var signals by remember { mutableStateOf(TvFeedSignals()) }
     LaunchedEffect(state.revision, state.loading) {
         if (state.loading) return@LaunchedEffect
-        history = TvLibrary.items(context, TvLibraryKind.HISTORY)
-        signals = TvRepository.feedSignals(context, history, TvLibrary.searches(context))
+        val (loadedHistory, searches) = withContext(Dispatchers.IO) {
+            TvLibrary.items(context, TvLibraryKind.HISTORY) to TvLibrary.searches(context)
+        }
+        history = loadedHistory
+        delay(180)
+        signals = TvRepository.feedSignals(context, loadedHistory, searches)
     }
     val shelves = remember(state.shelves, history, signals) {
         val resumeByUrl = history
@@ -968,11 +1024,10 @@ private fun HomeScreen(
     LaunchedEffect(heroItem?.url) {
         if (heroItem != null && !heroFocused) {
             heroFocused = true
-            delay(80)
-            runCatching { heroFocus.requestFocus() }
+            heroFocus.requestFocusWhenReady()
         }
     }
-    LaunchedEffect(listState, rows.size + extraRows.size, state.loading, state.canLoadMore) {
+    LaunchedEffect(listState, state.loading) {
         if (state.loading || !state.canLoadMore) return@LaunchedEffect
         snapshotFlow {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -1003,7 +1058,7 @@ private fun HomeScreen(
 
             heroItem == null -> EmptyPane(
                 message = "Nothing to watch yet",
-                hint = "Press Back or choose another section from the sidebar."
+                hint = "Choose another section from the sidebar."
             )
 
             else -> LazyColumn(
@@ -1054,14 +1109,21 @@ private fun HomeScreen(
                                     )
                                 }
                             } else if (state.loadMoreError != null) {
-                                Text(
-                                    text = state.loadMoreError.orEmpty(),
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontSize = 10.sp,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = state.loadMoreError.orEmpty(),
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontSize = 10.sp,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    TvActionButton(
+                                        label = "Retry",
+                                        onClick = { scope.launch { state.loadMore(context) } }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1305,7 +1367,7 @@ private fun ShelfRow(
         ) {
             rowItemsIndexed(
                 items = shelf.items,
-                key = { index, item -> "${item.url}#$index" }
+                key = { _, item -> item.url }
             ) { _, item ->
                 TvVideoCard(
                     item = item,
@@ -1502,10 +1564,9 @@ private fun BrowseScreen(
         }
         loading = false
     }
-    LaunchedEffect(items?.size) {
+    LaunchedEffect(items) {
         if (!items.isNullOrEmpty()) {
-            delay(70)
-            runCatching { firstFocus.requestFocus() }
+            firstFocus.requestFocusWhenReady()
         }
     }
 
@@ -1513,7 +1574,7 @@ private fun BrowseScreen(
         TvTopBar(
             title = kiosk.title,
             selectedKioskId = kiosk.id,
-            showChips = false,
+            showChips = true,
             showSearch = true,
             onAction = onAction
         )
@@ -1527,7 +1588,7 @@ private fun BrowseScreen(
 
             items.isNullOrEmpty() -> EmptyPane(
                 message = "No videos found in ${kiosk.title}",
-                hint = "Press Back or choose another section from the sidebar.",
+                hint = "Choose another section from the sidebar or retry.",
                 actionLabel = "Retry",
                 onAction = { reloadToken += 1 }
             )
@@ -1548,13 +1609,15 @@ private fun LibraryScreen(
     onAction: (TvAction) -> Unit
 ) {
     val context = LocalContext.current
-    var items by remember(kind) { mutableStateOf(TvLibrary.items(context, kind)) }
+    var items by remember(kind) { mutableStateOf<List<ContentItem>?>(null) }
     val firstFocus = remember(kind) { FocusRequester() }
 
-    LaunchedEffect(kind, items.size) {
-        if (items.isNotEmpty()) {
-            delay(70)
-            runCatching { firstFocus.requestFocus() }
+    LaunchedEffect(kind) {
+        items = withContext(Dispatchers.IO) { TvLibrary.items(context, kind) }
+    }
+    LaunchedEffect(kind, items?.isNotEmpty() == true) {
+        if (items?.isNotEmpty() == true) {
+            firstFocus.requestFocusWhenReady()
         }
     }
 
@@ -1566,7 +1629,10 @@ private fun LibraryScreen(
             showSearch = true,
             onAction = onAction
         )
-        if (items.isEmpty()) {
+        val loaded = items
+        if (loaded == null) {
+            LoadingPane("Loading ${kind.title.lowercase()}\u2026")
+        } else if (loaded.isEmpty()) {
             EmptyPane(
                 message = "No watch history yet",
                 hint = "Videos you watch appear here automatically."
@@ -1579,7 +1645,7 @@ private fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${items.size} watched",
+                    text = "${loaded.size} watched",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 10.5.sp,
                     modifier = Modifier.weight(1f)
@@ -1593,7 +1659,7 @@ private fun LibraryScreen(
                 )
             }
             TvContentGrid(
-                items = items,
+                items = loaded,
                 onOpen = onOpen,
                 firstFocusRequester = firstFocus,
                 modifier = Modifier.weight(1f)
@@ -1616,8 +1682,7 @@ private fun DownloadsScreen(
     LaunchedEffect(Unit) { TvDownloads.init(context) }
     LaunchedEffect(states.size) {
         if (states.isNotEmpty()) {
-            delay(70)
-            runCatching { firstFocus.requestFocus() }
+            firstFocus.requestFocusWhenReady()
         }
     }
 
@@ -1803,15 +1868,16 @@ private fun DownloadRow(
         var cardModifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(9.dp))
+        if (focusRequester != null) {
+            cardModifier = cardModifier.focusRequester(focusRequester)
+        }
+        cardModifier = cardModifier
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = openFile
             )
             .padding(2.dp)
-        if (focusRequester != null) {
-            cardModifier = cardModifier.focusRequester(focusRequester)
-        }
         Row(
             modifier = cardModifier,
             verticalAlignment = Alignment.CenterVertically
@@ -1985,8 +2051,7 @@ private fun DownloadRow(
             }
         }
         LaunchedEffect(Unit) {
-            delay(80)
-            runCatching { confirmFocus.requestFocus() }
+            confirmFocus.requestFocusWhenReady()
         }
     }
     if (showMore) {
@@ -2093,8 +2158,7 @@ private fun DownloadRow(
             }
         }
         LaunchedEffect(Unit) {
-            delay(80)
-            runCatching { moreFocus.requestFocus() }
+            moreFocus.requestFocusWhenReady()
         }
     }
 }
@@ -2136,12 +2200,14 @@ private fun TvContentGrid(
     upFocusRequester: FocusRequester? = null
 ) {
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
-    LaunchedEffect(state, items.size) {
+    val itemCount by rememberUpdatedState(items.size)
+    LaunchedEffect(state) {
         snapshotFlow {
-            state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        }.collect { last ->
+            val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last to itemCount
+        }.collect { (last, count) ->
             val callback = currentOnLoadMore
-            if (callback != null && TvPaging.shouldLoadMore(last, items.size, threshold = 6)) {
+            if (callback != null && TvPaging.shouldLoadMore(last, count, threshold = 6)) {
                 callback()
             }
         }
@@ -2163,7 +2229,7 @@ private fun TvContentGrid(
         ) {
             gridItemsIndexed(
                 items = items,
-                key = { index, item -> "${item.url}#$index" }
+                key = { _, item -> item.url }
             ) { index, item ->
                 TvVideoCard(
                     item = item,
@@ -2199,15 +2265,22 @@ private fun TvContentGrid(
                                 )
                             }
                         } else if (loadMoreError != null) {
-                            Text(
-                                text = loadMoreError,
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 10.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = loadMoreError,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 10.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                TvActionButton(
+                                    label = "Retry",
+                                    onClick = { onLoadMore?.invoke() }
+                                )
+                            }
                         }
                     }
                 }
@@ -2220,17 +2293,32 @@ private fun TvContentGrid(
 private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
     val fieldFocus = remember { FocusRequester() }
     val firstResultFocus = remember { FocusRequester() }
+    val suggestionFirstFocus = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
-    val suggestionsState = rememberLazyListState()
+    val keyFocusers = remember {
+        TvSearchKeyboard.allRows.flatten().associate { it.id to FocusRequester() }
+    }
     var fieldFocused by remember { mutableStateOf(false) }
-    var clearRecentFocused by remember { mutableStateOf(false) }
+    var lastKeyId by remember { mutableStateOf(TvSearchKeyboard.firstLetterKey.id) }
 
     LaunchedEffect(state.generation) {
         gridState.scrollToItem(0)
+    }
+
+    fun requestFocusLater(
+        requester: FocusRequester,
+        canFocus: () -> Boolean = { true }
+    ) {
+        scope.launch {
+            repeat(8) {
+                withFrameNanos { }
+                if (!canFocus()) return@launch
+                if (runCatching { requester.requestFocus() }.isSuccess) return@launch
+                delay(40)
+            }
+        }
     }
 
     fun submit() {
@@ -2238,13 +2326,13 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
         if (query.isEmpty()) return
         state.searchedQuery = query
         state.editing = false
-        keyboard?.hide()
         state.loading = true
         state.error = null
         state.results = emptyList()
         state.nextPage = null
         state.loadingMore = false
         state.loadMoreError = null
+        requestFocusLater(fieldFocus) { !state.editing }
         val generation = ++state.generation
         scope.launch {
             try {
@@ -2298,29 +2386,59 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
 
     fun openEditor() {
         state.editing = true
-        scope.launch {
-            delay(80)
-            runCatching { fieldFocus.requestFocus() }
-            keyboard?.show()
+        requestFocusLater(keyFocusers.getValue(lastKeyId)) { state.editing }
+    }
+
+    fun closeEditor() {
+        if (!state.editing) return
+        state.editing = false
+        if (state.results.isEmpty() || state.loading || state.error != null) {
+            requestFocusLater(fieldFocus) { !state.editing }
         }
     }
 
-    LaunchedEffect(Unit) {
+    fun typeKey(key: TvSearchKey) {
+        if (key.action == TvSearchKeyAction.SEARCH) {
+            submit()
+            return
+        }
+        if (key.action == TvSearchKeyAction.INSERT) lastKeyId = key.id
+        state.query = TvSearchKeyboard.apply(state.query, key)
+    }
+
+    fun focusKeyboardKey(key: TvSearchKey) {
+        requestFocusLater(keyFocusers.getValue(key.id)) { state.editing }
+    }
+
+    fun focusKeyboardKey() {
+        focusKeyboardKey(
+            TvSearchKeyboard.allRows.flatten()
+                .firstOrNull { it.id == lastKeyId } ?: TvSearchKeyboard.firstLetterKey
+        )
+    }
+
+    LaunchedEffect(state.focusRequest) {
         if (state.focusRequest) {
             state.focusRequest = false
             state.editing = true
-            delay(80)
-            runCatching { fieldFocus.requestFocus() }
-            keyboard?.show()
+            focusKeyboardKey()
         }
     }
 
-    LaunchedEffect(state.editing, state.loading, state.searchedQuery) {
+    LaunchedEffect(
+        state.editing,
+        state.loading,
+        state.error,
+        state.searchedQuery,
+        state.results.size
+    ) {
         if (!state.editing && !state.loading && state.error == null &&
             state.results.isNotEmpty()
         ) {
-            delay(70)
-            runCatching { firstResultFocus.requestFocus() }
+            requestFocusLater(firstResultFocus) {
+                !state.editing && !state.loading && state.error == null &&
+                    state.results.isNotEmpty()
+            }
         }
     }
 
@@ -2343,37 +2461,29 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
         if (generation == state.suggestionGeneration) state.suggestions = suggestions
     }
 
-    BackHandler(enabled = !state.editing) { openEditor() }
+    BackHandler(enabled = state.editing) { closeEditor() }
 
+    val fieldShape = RoundedCornerShape(50)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .onPreInterceptKeyBeforeSoftKeyboard { event ->
-                if (event.type != KeyEventType.KeyDown) {
-                    return@onPreInterceptKeyBeforeSoftKeyboard false
+            .onPreviewKeyEvent { event ->
+                if (!state.editing || event.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
                 }
-                val keyCode = event.nativeKeyEvent.keyCode
-                if (!state.editing) {
-                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP && fieldFocused) {
-                        openEditor()
-                        true
-                    } else {
-                        false
-                    }
-                } else if (fieldFocused && state.suggestions.isNotEmpty() &&
-                    (
-                        keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
-                            keyCode == KeyEvent.KEYCODE_DPAD_UP
-                        )
-                ) {
-                    var moved = focusManager.moveFocus(FocusDirection.Next)
-                    if (moved && clearRecentFocused) {
-                        moved = focusManager.moveFocus(FocusDirection.Next)
-                    }
-                    if (moved) {
-                        keyboard?.hide()
-                        scope.launch { suggestionsState.scrollToItem(0) }
-                    }
+                val native = event.nativeKeyEvent
+                if (native.keyCode == KeyEvent.KEYCODE_DEL) {
+                    state.query = TvSearchKeyboard.backspace(state.query)
+                    return@onPreviewKeyEvent true
+                }
+                val unicode = native.unicodeChar
+                val char = if (unicode > 0) {
+                    unicode.toChar().takeUnless { it.isISOControl() }
+                } else {
+                    searchKeyChar(native.keyCode)
+                }
+                if (char != null) {
+                    state.query = TvSearchKeyboard.append(state.query, char.toString())
                     true
                 } else {
                     false
@@ -2387,139 +2497,203 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
             showSearch = false,
             onAction = {}
         )
-        val shape = RoundedCornerShape(50)
-        BasicTextField(
-            value = state.query,
-            onValueChange = { state.query = it },
-            singleLine = true,
-            textStyle = TextStyle(
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 11.5.sp
-            ),
-            cursorBrush = SolidColor(Color(0xFFFF3B4E)),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { submit() }),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 2.dp)
                 .height(36.dp)
-                .glassPanel(shape = shape, alpha = 0.66f)
+                .glassPanel(shape = fieldShape, alpha = if (fieldFocused) 0.9f else 0.66f)
                 .border(
                     width = if (fieldFocused) 2.dp else 1.dp,
                     color = if (fieldFocused) Color.White else Color.White.copy(alpha = 0.14f),
-                    shape = shape
+                    shape = fieldShape
                 )
+                .clip(fieldShape)
                 .focusRequester(fieldFocus)
-                .onFocusChanged { focusState ->
-                    fieldFocused = focusState.isFocused
-                    if (focusState.isFocused) {
-                        state.editing = true
-                        keyboard?.show()
+                .onFocusChanged { fieldFocused = it.isFocused }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (state.editing) {
+                                if (state.suggestions.isNotEmpty()) {
+                                    requestFocusLater(suggestionFirstFocus) { state.editing }
+                                } else {
+                                    focusKeyboardKey()
+                                }
+                                true
+                            } else if (state.results.isNotEmpty() && !state.loading) {
+                                requestFocusLater(firstResultFocus)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (!state.editing) {
+                                openEditor()
+                            } else if (state.query.isNotBlank()) {
+                                submit()
+                            } else {
+                                focusKeyboardKey()
+                            }
+                            true
+                        }
+
+                        else -> false
                     }
                 }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (!state.editing) openEditor() }
+                )
                 .padding(horizontal = 11.dp),
-            decorationBox = { innerTextField ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_search),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp)
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_search),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = state.query.ifBlank {
+                        if (state.editing) "Type with the remote keyboard" else "Search YouTube"
+                    },
+                    color = if (state.query.isBlank()) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (state.editing) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.5.dp)
+                            .height(15.dp)
+                            .background(Color(0xFFFF3B4E))
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (state.query.isBlank()) {
-                            Text(
-                                text = "Search YouTube",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.5.sp,
-                                maxLines = 1
-                            )
-                        }
-                        innerTextField()
-                    }
                 }
             }
-        )
+        }
         if (state.editing) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (state.suggestions.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (state.query.isBlank()) {
-                                "Recent searches"
-                            } else {
-                                "Suggestions"
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (state.query.isBlank()) {
-                            TvActionButton(
-                                label = "Clear recent",
-                                onClick = {
-                                    TvLibrary.clearSearches(context)
-                                    state.suggestionGeneration += 1
-                                    state.suggestions = emptyList()
-                                },
-                                modifier = Modifier.onFocusChanged {
-                                    clearRecentFocused = it.isFocused
-                                }
-                            )
-                        }
-                    }
-                    LazyColumn(
-                        state = suggestionsState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+            if (state.suggestions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (state.query.isBlank()) "Recent" else "Suggestions",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp)
                     ) {
                         rowItemsIndexed(
                             items = state.suggestions,
                             key = { _, item -> item }
                         ) { index, suggestion ->
-                            SearchSuggestionRow(
+                            SearchSuggestionChip(
                                 text = suggestion,
+                                focusRequester = if (index == 0) suggestionFirstFocus else null,
+                                onUp = {
+                                    requestFocusLater(fieldFocus) { state.editing }
+                                },
+                                onDown = { focusKeyboardKey() },
                                 onClick = {
                                     state.query = suggestion
                                     submit()
-                                },
-                                onMoveUp = {
-                                    if (!focusManager.moveFocus(FocusDirection.Up)) {
-                                        runCatching { fieldFocus.requestFocus() }
-                                    }
-                                },
-                                isLast = index == state.suggestions.lastIndex,
-                                modifier = Modifier
+                                }
                             )
                         }
+                        if (state.query.isBlank()) {
+                            item(key = "clear_recent") {
+                                SearchSuggestionChip(
+                                    text = "Clear recent",
+                                    onUp = {
+                                        requestFocusLater(fieldFocus) { state.editing }
+                                    },
+                                    onDown = { focusKeyboardKey() },
+                                    onClick = {
+                                        TvLibrary.clearSearches(context)
+                                        state.suggestionGeneration += 1
+                                        state.suggestions = emptyList()
+                                        requestFocusLater(fieldFocus) { state.editing }
+                                    }
+                                )
+                            }
+                        }
                     }
-                } else {
-                    Box(
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                TvSearchKeyboard.allRows.forEachIndexed { rowIndex, keys ->
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(
-                            text = "Type with the keyboard to search",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 10.5.sp,
-                            textAlign = TextAlign.Center
-                        )
+                        keys.forEachIndexed { colIndex, key ->
+                            TvSearchKeyCap(
+                                key = key,
+                                focusRequester = keyFocusers.getValue(key.id),
+                                modifier = Modifier
+                                    .weight(key.weight)
+                                    .height(
+                                        if (rowIndex == TvSearchKeyboard.allRows.lastIndex) {
+                                            36.dp
+                                        } else {
+                                            32.dp
+                                        }
+                                    ),
+                                onMove = { direction ->
+                                    if (direction == TvSearchMove.UP && rowIndex == 0) {
+                                        requestFocusLater(fieldFocus) { state.editing }
+                                        true
+                                    } else {
+                                        val next = TvSearchKeyboard.move(
+                                            rowIndex,
+                                            colIndex,
+                                            direction
+                                        )
+                                        if (next != null) {
+                                            val nextKey = TvSearchKeyboard.allRows[next.first][next.second]
+                                            focusKeyboardKey(nextKey)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                },
+                                onClick = { typeKey(key) }
+                            )
+                        }
                     }
                 }
             }
@@ -2534,7 +2708,7 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
 
                 state.results.isEmpty() -> EmptyPane(
                     message = "No videos found for \"${state.searchedQuery}\"",
-                    hint = "Press Back to edit your search.",
+                    hint = "Choose Edit search or press Back to leave Search.",
                     actionLabel = "Edit search",
                     onAction = { openEditor() }
                 )
@@ -2555,44 +2729,56 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
     }
 }
 
+private fun searchKeyChar(keyCode: Int): Char? = when (keyCode) {
+    in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
+        'a' + (keyCode - KeyEvent.KEYCODE_A)
+    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
+        '0' + (keyCode - KeyEvent.KEYCODE_0)
+    KeyEvent.KEYCODE_SPACE -> ' '
+    KeyEvent.KEYCODE_PERIOD -> '.'
+    KeyEvent.KEYCODE_COMMA -> ','
+    KeyEvent.KEYCODE_MINUS -> '-'
+    KeyEvent.KEYCODE_APOSTROPHE -> '\''
+    else -> null
+}
+
 @Composable
-private fun SearchSuggestionRow(
+private fun SearchSuggestionChip(
     text: String,
     onClick: () -> Unit,
-    onMoveUp: () -> Unit,
-    isLast: Boolean,
-    modifier: Modifier = Modifier
+    focusRequester: FocusRequester? = null,
+    onUp: (() -> Unit)? = null,
+    onDown: (() -> Unit)? = null
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val focusManager = LocalFocusManager.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(50)
+    var chipModifier = Modifier
+        .height(26.dp)
+        .glassPanel(shape = shape, alpha = if (focused) 0.9f else 0.5f)
+        .border(
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) Color.White else Color.White.copy(alpha = 0.14f),
+            shape = shape
+        )
+    if (focusRequester != null) {
+        chipModifier = chipModifier.focusRequester(focusRequester)
+    }
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .glassPanel(shape = shape, alpha = if (focused) 0.9f else 0.5f)
-            .border(
-                width = if (focused) 2.dp else 1.dp,
-                color = if (focused) Color.White else Color.White.copy(alpha = 0.14f),
-                shape = shape
-            )
-            .clip(shape)
-            .onPreInterceptKeyBeforeSoftKeyboard { event ->
+        modifier = chipModifier
+            .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) {
-                    return@onPreInterceptKeyBeforeSoftKeyboard false
+                    return@onPreviewKeyEvent false
                 }
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        onMoveUp()
-                        true
+                        onUp?.invoke()
+                        onUp != null
                     }
 
-                    KeyEvent.KEYCODE_DPAD_LEFT,
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> true
-
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (!isLast) focusManager.moveFocus(FocusDirection.Down)
-                        true
+                        onDown?.invoke()
+                        onDown != null
                     }
 
                     else -> false
@@ -2603,22 +2789,74 @@ private fun SearchSuggestionRow(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_search),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(13.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = text,
             color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TvSearchKeyCap(
+    key: TvSearchKey,
+    focusRequester: FocusRequester,
+    onMove: (TvSearchMove) -> Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val isAction = key.action != TvSearchKeyAction.INSERT
+    val isPrimary = key.action == TvSearchKeyAction.SEARCH
+    val shape = RoundedCornerShape(8.dp)
+    val background = when {
+        isPrimary -> if (focused) Color(0xFF7FB2FF) else Color(0xFFF2F4FA)
+        focused -> Color.White.copy(alpha = 0.30f)
+        isAction -> Color.White.copy(alpha = 0.12f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(background)
+            .border(
+                width = if (focused) 2.dp else 1.dp,
+                color = if (focused) Color.White else Color.White.copy(alpha = 0.18f),
+                shape = shape
+            )
+            .focusRequester(focusRequester)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
+                val direction = when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> TvSearchMove.LEFT
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> TvSearchMove.RIGHT
+                    KeyEvent.KEYCODE_DPAD_UP -> TvSearchMove.UP
+                    KeyEvent.KEYCODE_DPAD_DOWN -> TvSearchMove.DOWN
+                    else -> null
+                }
+                if (direction != null) onMove(direction) else false
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = key.label,
+            color = if (isPrimary) Color(0xFF080A10) else Color.White,
+            fontSize = if (isAction) 10.sp else 12.sp,
+            fontWeight = if (isAction || focused) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
         )
     }
 }
@@ -2714,8 +2952,7 @@ private fun ErrorPane(
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(message) {
-        delay(90)
-        runCatching { focus.requestFocus() }
+        focus.requestFocusWhenReady()
     }
     Box(
         modifier = modifier.fillMaxSize().padding(14.dp),
@@ -2763,25 +3000,30 @@ private fun EmptyPane(
 ) {
     val focus = remember { FocusRequester() }
     val paneFocus = remember { FocusRequester() }
+    val paneInteraction = remember { MutableInteractionSource() }
+    val paneFocused by paneInteraction.collectIsFocusedAsState()
     val hasAction = actionLabel != null && onAction != null
+    val shape = RoundedCornerShape(16.dp)
     LaunchedEffect(actionLabel, message) {
-        delay(90)
-        runCatching {
-            if (hasAction) focus.requestFocus() else paneFocus.requestFocus()
-        }
+        if (hasAction) focus.requestFocusWhenReady() else paneFocus.requestFocusWhenReady()
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(14.dp)
             .focusRequester(paneFocus)
-            .focusable(enabled = !hasAction),
+            .focusable(interactionSource = paneInteraction, enabled = !hasAction),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 400.dp)
-                .glassPanel(shape = RoundedCornerShape(16.dp), alpha = 0.72f)
+                .glassPanel(shape = shape, alpha = 0.72f)
+                .border(
+                    width = if (paneFocused) 2.dp else 0.dp,
+                    color = if (paneFocused) Color.White else Color.Transparent,
+                    shape = shape
+                )
                 .padding(horizontal = 18.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -2869,13 +3111,17 @@ private fun SettingsScreen(
     onFeedChanged: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var revision by remember { mutableStateOf(0) }
-    var section by remember { mutableStateOf(TvSettingsSection.PLAYBACK) }
+    var section by rememberSaveable { mutableStateOf(TvSettingsSection.PLAYBACK) }
     var activeSetting by remember { mutableStateOf<TvSettingId?>(null) }
     var restoreRowFocus by remember { mutableStateOf(false) }
-    var lastFocusedRow by remember { mutableStateOf(TvSettingId.QUALITY) }
+    var lastFocusedRow by rememberSaveable { mutableStateOf(TvSettingId.QUALITY) }
     var pendingRowFocus by remember { mutableStateOf<TvSettingId?>(null) }
     var pendingRowToken by remember { mutableStateOf(0) }
+    val captionPresets = remember { TvSettings.captionLanguagePresets() }
+    val languageOptions = remember { TvSettings.languageOptions(context) }
+    val countryOptions = remember { TvSettings.countryOptions(context) }
     val sectionFocusers = remember {
         TvSettingsSection.entries.associateWith { FocusRequester() }
     }
@@ -2892,11 +3138,11 @@ private fun SettingsScreen(
     fun optionsFor(id: TvSettingId): List<TvTrackOption> = when (id) {
         TvSettingId.QUALITY -> TvSettings.qualityPresets
         TvSettingId.SPEED -> TvSettings.speedPresets.map { TvTrackOption(it.id, it.label) }
-        TvSettingId.CAPTIONS -> TvSettings.captionLanguagePresets()
+        TvSettingId.CAPTIONS -> captionPresets
         TvSettingId.ASPECT -> TvSettings.fitPresets
         TvSettingId.SEEK -> TvSettings.seekPresets
-        TvSettingId.LANGUAGE -> TvSettings.languageOptions(context)
-        TvSettingId.COUNTRY -> TvSettings.countryOptions(context)
+        TvSettingId.LANGUAGE -> languageOptions
+        TvSettingId.COUNTRY -> countryOptions
         else -> emptyList()
     }
 
@@ -2930,7 +3176,7 @@ private fun SettingsScreen(
         TvSettingId.SPEED -> TvSettings.speedLabel(TvSettings.defaultSpeed(context))
 
         TvSettingId.CAPTIONS -> TvSettings.optionLabel(
-            TvSettings.captionLanguagePresets(),
+            captionPresets,
             TvSettings.defaultCaptions(context)
         )
 
@@ -2946,12 +3192,12 @@ private fun SettingsScreen(
         TvSettingId.HIGH_RES -> if (TvSettings.highResolutions(context)) "On" else "Off"
 
         TvSettingId.LANGUAGE -> TvSettings.optionLabel(
-            TvSettings.languageOptions(context),
+            languageOptions,
             TvSettings.contentLanguage(context)
         )
 
         TvSettingId.COUNTRY -> TvSettings.optionLabel(
-            TvSettings.countryOptions(context),
+            countryOptions,
             TvSettings.contentCountry(context)
         )
 
@@ -3018,11 +3264,13 @@ private fun SettingsScreen(
 
     fun clearCache() {
         val cacheDir = context.cacheDir
-        if (cacheDir != null && cacheDir.exists()) {
-            clearDirectoryContents(cacheDir)
+        scope.launch {
+            if (cacheDir != null && cacheDir.exists()) {
+                withContext(Dispatchers.IO) { clearDirectoryContents(cacheDir) }
+            }
+            TvRepository.invalidateKiosks()
+            Toast.makeText(context, "Cache cleared", Toast.LENGTH_SHORT).show()
         }
-        TvRepository.invalidateKiosks()
-        Toast.makeText(context, "Cache cleared", Toast.LENGTH_SHORT).show()
     }
 
     fun selectSetting(id: TvSettingId) {
@@ -3058,18 +3306,15 @@ private fun SettingsScreen(
     }
 
     LaunchedEffect(Unit) {
-        delay(90)
-        runCatching { sectionFocusers[TvSettingsSection.PLAYBACK]?.requestFocus() }
+        sectionFocusers[section]?.requestFocusWhenReady()
     }
 
     LaunchedEffect(activeSetting) {
         val setting = activeSetting
         if (setting != null) {
-            delay(80)
-            runCatching { optionFocus.requestFocus() }
+            optionFocus.requestFocusWhenReady()
         } else if (restoreRowFocus) {
-            delay(70)
-            runCatching { rowFocusers[lastFocusedRow]?.requestFocus() }
+            rowFocusers[lastFocusedRow]?.requestFocusWhenReady()
             restoreRowFocus = false
         }
     }
@@ -3077,13 +3322,8 @@ private fun SettingsScreen(
     LaunchedEffect(section, pendingRowToken) {
         val pending = pendingRowFocus ?: return@LaunchedEffect
         if (pending.section != section) return@LaunchedEffect
-        repeat(4) {
-            delay(90)
-            val attached = runCatching { rowFocusers.getValue(pending).requestFocus() }.isSuccess
-            if (attached) {
-                pendingRowFocus = null
-                return@LaunchedEffect
-            }
+        if (rowFocusers[pending]?.requestFocusWhenReady() == true) {
+            pendingRowFocus = null
         }
     }
 
@@ -3125,14 +3365,21 @@ private fun SettingsScreen(
                         focusRequester = sectionFocusers.getValue(item),
                         onClick = {
                             section = item
-                            pendingRowFocus = null
                             restoreRowFocus = false
+                            pendingRowFocus = TvSettingId.entries
+                                .firstOrNull {
+                                    it.section == item && it.kind != TvSettingKind.INFO
+                                }
+                                ?: lastFocusedRow
+                            pendingRowToken += 1
                         },
                         onRight = {
                             section = item
                             restoreRowFocus = false
                             pendingRowFocus = TvSettingId.entries
-                                .firstOrNull { it.section == item }
+                                .firstOrNull {
+                                    it.section == item && it.kind != TvSettingKind.INFO
+                                }
                                 ?: lastFocusedRow
                             pendingRowToken += 1
                         }
@@ -3184,16 +3431,20 @@ private fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     sectionRows.forEach { id ->
+                        val label = valueLabel(id)
                         SettingsValueRow(
                             title = id.title,
-                            value = valueLabel(id),
+                            value = label,
                             isOption = id.kind == TvSettingKind.OPTIONS,
                             isAction = id.kind == TvSettingKind.ACTION,
-                            isOn = id.kind == TvSettingKind.TOGGLE && valueLabel(id) == "On",
+                            isInfo = id.kind == TvSettingKind.INFO,
+                            isOn = id.kind == TvSettingKind.TOGGLE && label == "On",
                             focusRequester = rowFocusers.getValue(id),
                             onClick = { selectSetting(id) },
                             onLeft = {
-                                runCatching { sectionFocusers[section]?.requestFocus() }
+                                scope.launch {
+                                    sectionFocusers[section]?.requestFocusWhenReady()
+                                }
                             }
                         )
                     }
@@ -3383,6 +3634,7 @@ private fun SettingsValueRow(
     value: String,
     isOption: Boolean,
     isAction: Boolean,
+    isInfo: Boolean,
     isOn: Boolean,
     focusRequester: FocusRequester,
     onLeft: () -> Unit,
@@ -3391,23 +3643,11 @@ private fun SettingsValueRow(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(12.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
+    var rowModifier = Modifier
+        .fillMaxWidth()
+    if (!isInfo) {
+        rowModifier = rowModifier
             .focusRequester(focusRequester)
-            .clip(shape)
-            .background(
-                if (focused) {
-                    Color.White.copy(alpha = 0.17f)
-                } else {
-                    Color.White.copy(alpha = 0.04f)
-                }
-            )
-            .border(
-                width = if (focused) 1.5.dp else 1.dp,
-                color = if (focused) Color.White else Color.White.copy(alpha = 0.08f),
-                shape = shape
-            )
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown &&
                     event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
@@ -3422,6 +3662,22 @@ private fun SettingsValueRow(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick
+            )
+    }
+    Row(
+        modifier = rowModifier
+            .clip(shape)
+            .background(
+                if (focused) {
+                    Color.White.copy(alpha = 0.17f)
+                } else {
+                    Color.White.copy(alpha = 0.04f)
+                }
+            )
+            .border(
+                width = if (focused) 1.5.dp else 1.dp,
+                color = if (focused) Color.White else Color.White.copy(alpha = 0.08f),
+                shape = shape
             )
             .padding(horizontal = 14.dp)
             .height(42.dp),
