@@ -166,7 +166,9 @@ jobs:
             | Debian/Ubuntu (amd64) | `np-desktop_${{ steps.tag.outputs.VERSION }}_amd64.deb` | Bundles the JRE and the playback runtime |
             | Any Linux (x64) | `np-desktop-${{ steps.tag.outputs.VERSION }}-linux-x64.tar.gz` | Portable app image, updates itself in-app |
             | Linux (x64, sandboxed) | `np-desktop-${{ steps.tag.outputs.VERSION }}-x86_64.flatpak` | Flatpak bundle; install the newer bundle to update |
-            | Android | `NewPipe_v${{ steps.tag.outputs.VERSION }}.apk` | Phone and Android TV |
+            | Android | `NewPipe_v${{ steps.tag.outputs.VERSION }}.apk` | Android phones and tablets |
+
+            Android TV has a separate `NewPipe-TV` release.
 
             ### 🔒 Verification
             Every asset ships with a SHA-256 checksum file:
