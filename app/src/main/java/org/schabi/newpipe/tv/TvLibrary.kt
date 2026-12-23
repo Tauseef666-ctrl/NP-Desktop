@@ -6,6 +6,10 @@
 package org.schabi.newpipe.tv
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.newpipe.app.model.ContentItem
@@ -26,6 +30,9 @@ object TvLibrary {
     private const val MIN_SEARCH_LENGTH = 2
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val saveScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO.limitedParallelism(1, "tv-library-save")
+    )
     private var historyCache: List<ContentItem>? = null
     private var searchesCache: List<String>? = null
 
@@ -45,7 +52,26 @@ object TvLibrary {
     }
 
     private fun save(context: Context, key: String, items: List<ContentItem>) {
-        prefs(context).edit().putString(key, json.encodeToString(items)).apply()
+        val appContext = context.applicationContext
+        val snapshot = items.toList()
+        saveScope.launch {
+            prefs(appContext).edit().putString(key, json.encodeToString(snapshot)).apply()
+        }
+    }
+
+    private fun saveSearches(context: Context, searches: List<String>) {
+        val appContext = context.applicationContext
+        val snapshot = searches.toList()
+        saveScope.launch {
+            prefs(appContext).edit().putString(KEY_SEARCH_HISTORY, json.encodeToString(snapshot)).apply()
+        }
+    }
+
+    private fun clearSavedSearches(context: Context) {
+        val appContext = context.applicationContext
+        saveScope.launch {
+            prefs(appContext).edit().remove(KEY_SEARCH_HISTORY).apply()
+        }
     }
 
     @Synchronized
@@ -135,7 +161,7 @@ object TvLibrary {
     @Synchronized
     fun clearSearches(context: Context) {
         searchesCache = emptyList()
-        prefs(context).edit().remove(KEY_SEARCH_HISTORY).apply()
+        clearSavedSearches(context)
     }
 
     @Synchronized
@@ -147,8 +173,6 @@ object TvLibrary {
         val rest = current.filterNot { it.equals(term, ignoreCase = true) }
         val updated = (listOf(term) + rest).take(MAX_SEARCHES)
         searchesCache = updated
-        prefs(context).edit()
-            .putString(KEY_SEARCH_HISTORY, json.encodeToString(updated))
-            .apply()
+        saveSearches(context, updated)
     }
 }

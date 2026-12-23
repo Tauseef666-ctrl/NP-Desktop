@@ -113,13 +113,18 @@ open class App :
         // Initialize image loader
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
         ImageStrategy.setPreferredImageQuality(
-            PreferredImageQuality.fromPreferenceKey(
-                this,
-                prefs.getString(
-                    getString(R.string.image_quality_key),
-                    getString(R.string.image_quality_default)
+            if (BuildConfig.BUILD_TYPE == "tv") {
+                // TV cards are small and low-end TV GPUs/decoders should not fetch huge stills.
+                PreferredImageQuality.MEDIUM
+            } else {
+                PreferredImageQuality.fromPreferenceKey(
+                    this,
+                    prefs.getString(
+                        getString(R.string.image_quality_key),
+                        getString(R.string.image_quality_default)
+                    )
                 )
-            )
+            }
         )
 
         if (BuildConfig.BUILD_TYPE != "tv") configureRxJavaErrorHandler()

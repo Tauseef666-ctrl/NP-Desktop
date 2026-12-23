@@ -19,12 +19,8 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
@@ -165,6 +161,7 @@ object TvRepository {
                 val info = KioskInfo.getInfo(service, url)
                 val mapped = info.relatedItems.orEmpty().toKioskContentItems(context)
                 if (mapped.isNotEmpty()) {
+                    kioskCache[kioskId] = mapped
                     return@withContext TvKioskPage(
                         mapped,
                         info.nextPage?.takeIf { Page.isValid(it) },
@@ -181,8 +178,10 @@ object TvRepository {
                     service,
                     service.searchQHFactory.fromQuery(query, listOf(filter), "")
                 )
+                val mapped = info.relatedItems.orEmpty().toKioskContentItems(context)
+                if (mapped.isNotEmpty()) kioskCache[kioskId] = mapped
                 TvKioskPage(
-                    info.relatedItems.orEmpty().toKioskContentItems(context),
+                    mapped,
                     info.nextPage?.takeIf { Page.isValid(it) },
                     TvKioskMode.SEARCH
                 )
@@ -295,31 +294,30 @@ object TvRepository {
         }
     }
 
-    suspend fun suggestions(context: Context, query: String): List<String> {
-        val term = query.trim()
-        val recent = TvLibrary.searches(context)
-            .filter { term.isEmpty() || it.contains(term, ignoreCase = true) }
-        val remote = if (term.isEmpty()) {
-            emptyList()
-        } else {
-            try {
-                withContext(Dispatchers.IO) {
+    suspend fun suggestions(context: Context, query: String): List<String> =
+        withContext(Dispatchers.IO) {
+            val term = query.trim()
+            val recent = TvLibrary.searches(context)
+                .filter { term.isEmpty() || it.contains(term, ignoreCase = true) }
+            val remote = if (term.length < 2) {
+                emptyList()
+            } else {
+                try {
                     NewPipe.getService(SERVICE_ID).suggestionExtractor
                         ?.suggestionList(term)
                         .orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.d("TvRepository", "suggestions for '$term' failed: ${e.message}")
+                    emptyList()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.d("TvRepository", "suggestions for '$term' failed: ${e.message}")
-                emptyList()
             }
+            (recent + remote)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
         }
-        return (recent + remote)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase(Locale.ROOT) }
-    }
 
     /**
      * Loads the personal signals of the desktop home feed in parallel: the recommendations of the
@@ -332,32 +330,21 @@ object TvRepository {
         queries: List<String>
     ): TvFeedSignals = coroutineScope {
         val appContext = context.applicationContext
+        // The TV shell always runs the LITE profile, so personal signal fetches run one at a
+        // time instead of competing with UI frames and playback.
         val watched = history
             .filter { it.url.isNotBlank() && !it.url.startsWith("file:") }
             .distinctBy { it.url }
-            .take(TvFeed.RELATED_VIDEOS_PER_FEED)
+            .take(1)
         val channelUrl = history.firstOrNull { !it.uploaderUrl.isNullOrBlank() }?.uploaderUrl
         val terms = queries
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase(Locale.ROOT) }
             .take(TvFeed.SEARCH_TERMS_IN_FEED)
 
-        val signalLimit = Semaphore(2)
-        val relatedDeferred = watched.map { entry ->
-            async { signalLimit.withPermit { loadRelated(appContext, entry) } }
-        }
-        val channelDeferred = async {
-            signalLimit.withPermit {
-                channelUrl?.let { loadChannelFeed(appContext, it) }.orEmpty()
-            }
-        }
-        val searchDeferred = terms.map { term ->
-            async { signalLimit.withPermit { loadSearchFeed(appContext, term) } }
-        }
-
-        val related = relatedDeferred.awaitAll().flatten()
-        val channel = channelDeferred.await()
-        val search = searchDeferred.awaitAll().flatten()
+        val related = watched.flatMap { loadRelated(appContext, it) }
+        val channel = channelUrl?.let { loadChannelFeed(appContext, it) }.orEmpty()
+        val search = terms.flatMap { loadSearchFeed(appContext, it) }
 
         Log.d(
             "TvRepository",
@@ -533,12 +520,6 @@ object TvRepository {
             .distinctBy { it.url }
             .take(MAX_RELATED)
             .map { it.toContentItem(appContext) }
-        val downloadPlans = selectTvDownloadOptions(info)
-        val downloadUnavailable = if (downloadPlans.isEmpty()) {
-            (selectTvDownload(info) as? TvDownloadResult.Unavailable)?.reason
-        } else {
-            null
-        }
 
         TvPlayback(
             title = info.name?.takeIf { it.isNotBlank() } ?: item.title,
@@ -562,9 +543,7 @@ object TvRepository {
             previewFrames = info.previewFrames ?: emptyList(),
             info = info,
             dataSource = dataSource,
-            appContext = appContext,
-            downloadPlans = downloadPlans,
-            downloadUnavailable = downloadUnavailable
+            appContext = appContext
         )
     }
 
@@ -852,12 +831,16 @@ private fun autoQualityIndex(sortedVideos: List<VideoStream>, maxHeight: Int): I
 }
 
 private fun autoMaxHeight(context: Context): Int {
-    val displayHeight = context.resources.displayMetrics.heightPixels.coerceAtLeast(720)
+    val displayHeight = context.resources.displayMetrics.heightPixels
     val emulator = Build.FINGERPRINT.contains("generic", ignoreCase = true) ||
         Build.FINGERPRINT.contains("emulator", ignoreCase = true) ||
         Build.HARDWARE.contains("ranchu", ignoreCase = true) ||
         Build.HARDWARE.contains("goldfish", ignoreCase = true) ||
         Build.MODEL.contains("sdk_gphone", ignoreCase = true) ||
         Build.MODEL.contains("Android TV", ignoreCase = true) && Build.FINGERPRINT.contains("generic")
-    return if (emulator) minOf(displayHeight, 720) else displayHeight
+    return tvAutoMaxHeight(
+        displayHeight = displayHeight,
+        lowEnd = isLowEndTv(context),
+        emulator = emulator
+    )
 }

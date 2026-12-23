@@ -79,6 +79,9 @@ object TvDownloads {
     val states = mutableStateListOf<DownloadState>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO.limitedParallelism(1, "tv-downloads-persist")
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true }
     private val activeUrls = ConcurrentHashMap.newKeySet<String>()
@@ -599,13 +602,16 @@ object TvDownloads {
     }
 
     private fun persist(context: Context) {
+        val app = context.applicationContext
         val saved = states
             .filter { it.status != Status.DOWNLOADING }
             .map { SavedDownload(it.item, it.status.name, it.error) }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_ITEMS, json.encodeToString(saved))
-            .apply()
+        persistScope.launch {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ITEMS, json.encodeToString(saved))
+                .apply()
+        }
     }
 
     private fun sanitizeFileName(name: String): String {

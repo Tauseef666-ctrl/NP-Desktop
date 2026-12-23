@@ -5,15 +5,11 @@
 
 package org.schabi.newpipe.tv
 
-import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,16 +71,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -104,10 +96,10 @@ import coil3.compose.AsyncImage
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -209,6 +201,9 @@ class TvHomeState {
     var canLoadMore by mutableStateOf(false)
     var loadMoreError by mutableStateOf<String?>(null)
     var extraShelves by mutableStateOf<List<TvShelf>>(emptyList())
+    var history by mutableStateOf<List<ContentItem>>(emptyList())
+    var signals by mutableStateOf(TvFeedSignals())
+    var arranged by mutableStateOf<List<TvShelf>?>(null)
 
     private data class KioskCursor(val page: Page?, val mode: TvKioskMode)
     private val cursors = linkedMapOf<String, KioskCursor>()
@@ -233,48 +228,52 @@ class TvHomeState {
             TvRepository.invalidateKiosks()
         }
         val previous = shelves.associateBy { it.id }
-        val kioskLimit = Semaphore(3)
-        val results = coroutineScope {
-            TvKiosks.homeShelves.map { def ->
-                async {
+        val kioskLimit = Semaphore(2)
+        val loaded = LinkedHashMap<String, TvShelf>()
+        var lastError: String? = null
+        fun publishShelves() {
+            shelves = TvKiosks.homeShelves.mapNotNull { loaded[it.id] } +
+                loaded.values.filter { shelf ->
+                    TvKiosks.homeShelves.none { it.id == shelf.id }
+                }
+        }
+        coroutineScope {
+            TvKiosks.homeShelves.forEach { def ->
+                launch {
                     kioskLimit.withPermit {
-                        try {
+                        val (page, failure) = try {
                             TvRepository.kioskPage(context, def.id) to null
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             null to (
-                                e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-                            )
+                                e.message?.takeIf { it.isNotBlank() }
+                                    ?: e.javaClass.simpleName
+                                )
                         }
+                        if (page == null) {
+                            previous[def.id]?.let { loaded[def.id] = it }
+                            lastError = lastError ?: failure
+                        } else {
+                            if (page.items.isNotEmpty()) {
+                                loaded[def.id] = TvShelf(def.id, def.title, page.items)
+                            } else {
+                                previous[def.id]?.let { loaded[def.id] = it }
+                            }
+                            seenByKiosk[def.id] =
+                                page.items.mapTo(mutableSetOf()) { it.url }
+                            val next = page.nextPage
+                            if (next != null) {
+                                cursors[def.id] = KioskCursor(next, page.mode)
+                            } else if (page.mode == TvKioskMode.DIRECT) {
+                                cursors[def.id] = KioskCursor(null, TvKioskMode.SEARCH)
+                            }
+                        }
+                        publishShelves()
                     }
                 }
-            }.awaitAll()
-        }
-        val loaded = LinkedHashMap<String, TvShelf>()
-        var lastError: String? = null
-        results.forEachIndexed { index, (page, failure) ->
-            val def = TvKiosks.homeShelves[index]
-            if (page == null) {
-                previous[def.id]?.let { loaded[def.id] = it }
-                lastError = lastError ?: failure
-                return@forEachIndexed
-            }
-            if (page.items.isNotEmpty()) {
-                loaded[def.id] = TvShelf(def.id, def.title, page.items)
-            } else {
-                previous[def.id]?.let { loaded[def.id] = it }
-            }
-            seenByKiosk[def.id] = page.items.mapTo(mutableSetOf()) { it.url }
-            val next = page.nextPage
-            if (next != null) {
-                cursors[def.id] = KioskCursor(next, page.mode)
-            } else if (page.mode == TvKioskMode.DIRECT) {
-                cursors[def.id] = KioskCursor(null, TvKioskMode.SEARCH)
             }
         }
-        shelves = TvKiosks.homeShelves.mapNotNull { loaded[it.id] } +
-            loaded.values.filter { shelf -> TvKiosks.homeShelves.none { it.id == shelf.id } }
         error = if (shelves.isEmpty()) lastError else null
         canLoadMore = cursors.isNotEmpty()
         if (shelves.isEmpty() && error == null) {
@@ -364,14 +363,9 @@ fun TvApp() {
     val searchState = remember { TvSearchState() }
     var stack by remember { mutableStateOf<List<TvScreen>>(listOf(TvScreen.Home)) }
     val saveableStateHolder = rememberSaveableStateHolder()
-    val activityManager = remember(context) {
-        context.getSystemService(ActivityManager::class.java)
-    }
-    val performanceProfile = remember(activityManager) {
-        val lowEnd = activityManager?.isLowRamDevice == true ||
-            (activityManager?.memoryClass ?: 512) <= 384
-        if (lowEnd) PerformanceProfile.LITE else PerformanceProfile.FULL
-    }
+    // The TV shell always uses the flat LITE path: remote-driven focus moves must never wait
+    // for layered glass, gradients or scale animations on low-end TV hardware.
+    val performanceProfile = PerformanceProfile.LITE
 
     LaunchedEffect(Unit) {
         homeState.load(context)
@@ -510,58 +504,7 @@ fun TvApp() {
 
 @Composable
 private fun TvAmbientBackground(content: @Composable BoxScope.() -> Unit) {
-    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
-    val modifier = if (lite) {
-        Modifier.fillMaxSize().background(Color(0xFF05070D))
-    } else {
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xFF05070D))
-            .drawWithCache {
-                val linear = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF070A13),
-                        Color(0xFF0B1020),
-                        Color(0xFF101625)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height)
-                )
-                val blueCenter = Offset(size.width * 0.82f, size.height * 0.08f)
-                val blue = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0x664870D9),
-                        Color(0x224870D9),
-                        Color.Transparent
-                    ),
-                    center = blueCenter,
-                    radius = size.width * 0.62f
-                )
-                val redCenter = Offset(size.width * 0.2f, size.height * 0.96f)
-                val red = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0x55C2253A),
-                        Color(0x22C2253A),
-                        Color.Transparent
-                    ),
-                    center = redCenter,
-                    radius = size.width * 0.58f
-                )
-                val tealCenter = Offset(size.width * 0.55f, size.height * 0.55f)
-                val teal = Brush.radialGradient(
-                    colors = listOf(Color(0x332E8C8C), Color.Transparent),
-                    center = tealCenter,
-                    radius = size.width * 0.45f
-                )
-                onDrawBehind {
-                    drawRect(brush = linear)
-                    drawCircle(brush = blue, radius = size.width * 0.62f, center = blueCenter)
-                    drawCircle(brush = red, radius = size.width * 0.58f, center = redCenter)
-                    drawCircle(brush = teal, radius = size.width * 0.45f, center = tealCenter)
-                }
-            }
-    }
-    Box(modifier = modifier, content = content)
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF05070D)), content = content)
 }
 
 @Composable
@@ -585,11 +528,7 @@ private fun TvSidebar(current: TvScreen, onAction: (TvAction) -> Unit) {
                 modifier = Modifier
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFFFF5B4A), Color(0xFFB3261E))
-                        )
-                    ),
+                    .background(Color(0xFFB3261E)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -701,19 +640,14 @@ private fun SidebarItem(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.025f else 1f,
-        animationSpec = tween(130),
-        label = "sidebarScale"
-    )
-    val background by animateColorAsState(
-        targetValue = when {
+    val scale = tvFocusScale(focused, 1.025f, 130)
+    val background = tvFocusColor(
+        target = when {
             focused -> Color.White.copy(alpha = 0.24f)
             selected -> Color.White.copy(alpha = 0.15f)
             else -> Color.Transparent
         },
-        animationSpec = tween(130),
-        label = "sidebarBackground"
+        durationMs = 130
     )
     val contentColor = when {
         focused || selected -> Color.White
@@ -724,11 +658,7 @@ private fun SidebarItem(
         modifier = Modifier
             .fillMaxWidth()
             .height(26.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            }
+            .tvFocusLayer(scale)
             .clip(shape)
             .background(background)
             .then(
@@ -846,9 +776,7 @@ private fun TvTopBar(
             modifier = Modifier
                 .size(26.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(listOf(Color(0xFF3269C9), Color(0xFF8A2F52)))
-                ),
+                .background(Color(0xFF3269C9)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -865,11 +793,7 @@ private fun TvTopBar(
 private fun TvChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(110),
-        label = "chipScale"
-    )
+    val scale = tvFocusScale(focused, 1.06f, 110)
     val shape = RoundedCornerShape(50)
     val background = when {
         focused -> Color.White.copy(alpha = 0.96f)
@@ -879,11 +803,7 @@ private fun TvChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val contentColor = if (focused || selected) Color(0xFF0A0D14) else Color(0xFFDCE2EF)
     Box(
         modifier = Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            }
+            .tvFocusLayer(scale)
             .height(23.dp)
             .clip(shape)
             .background(background)
@@ -915,18 +835,10 @@ private fun TvSearchPill(onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(50)
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(110),
-        label = "searchPillScale"
-    )
+    val scale = tvFocusScale(focused, 1.06f, 110)
     Row(
         modifier = Modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            }
+            .tvFocusLayer(scale)
             .height(24.dp)
             .clip(shape)
             .background(
@@ -974,46 +886,50 @@ private fun HomeScreen(
     onRetry: () -> Unit
 ) {
     val context = LocalContext.current
-    var history by remember { mutableStateOf<List<ContentItem>>(emptyList()) }
-    var signals by remember { mutableStateOf(TvFeedSignals()) }
     LaunchedEffect(state.revision, state.loading) {
-        if (state.loading) return@LaunchedEffect
         val (loadedHistory, searches) = withContext(Dispatchers.IO) {
             TvLibrary.items(context, TvLibraryKind.HISTORY) to TvLibrary.searches(context)
         }
-        history = loadedHistory
-        delay(180)
-        signals = TvRepository.feedSignals(context, loadedHistory, searches)
+        state.history = loadedHistory
+        if (state.loading) return@LaunchedEffect
+        delay(600)
+        state.signals = TvRepository.feedSignals(context, loadedHistory, searches)
     }
-    val shelves = remember(state.shelves, history, signals) {
-        val resumeByUrl = history
-            .mapNotNull { item ->
-                item.resumePositionMs
-                    ?.takeIf { it > 0L && it != Long.MAX_VALUE }
-                    ?.let { item.url to it }
-            }
-            .toMap()
-        TvFeed.arrangeHome(
-            shelves = state.shelves.map { TvFeedShelf(it.id, it.title, it.items) },
-            history = history,
-            related = signals.related,
-            channel = signals.channel,
-            search = signals.search,
-            limit = TvFeed.DEFAULT_LIMIT
-        ).map { shelf ->
-            TvShelf(
-                id = shelf.id,
-                title = shelf.title,
-                items = shelf.items.map { item ->
-                    if (item.resumePositionMs == null && item.url in resumeByUrl) {
-                        item.copy(resumePositionMs = resumeByUrl.getValue(item.url))
-                    } else {
-                        item
-                    }
+    LaunchedEffect(state.shelves, state.history, state.signals) {
+        val shelvesInput = state.shelves
+        val history = state.history
+        val signals = state.signals
+        state.arranged = withContext(Dispatchers.Default) {
+            val resumeByUrl = history
+                .mapNotNull { item ->
+                    item.resumePositionMs
+                        ?.takeIf { it > 0L && it != Long.MAX_VALUE }
+                        ?.let { item.url to it }
                 }
-            )
+                .toMap()
+            TvFeed.arrangeHome(
+                shelves = shelvesInput.map { TvFeedShelf(it.id, it.title, it.items) },
+                history = history,
+                related = signals.related,
+                channel = signals.channel,
+                search = signals.search,
+                limit = TvFeed.DEFAULT_LIMIT
+            ).map { shelf ->
+                TvShelf(
+                    id = shelf.id,
+                    title = shelf.title,
+                    items = shelf.items.map { item ->
+                        if (item.resumePositionMs == null && item.url in resumeByUrl) {
+                            item.copy(resumePositionMs = resumeByUrl.getValue(item.url))
+                        } else {
+                            item
+                        }
+                    }
+                )
+            }
         }
     }
+    val shelves = state.arranged.orEmpty()
     val heroItem = shelves.firstOrNull()?.items?.firstOrNull()
     val rows = shelves
     val extraRows = state.extraShelves
@@ -1049,7 +965,7 @@ private fun HomeScreen(
             onAction = onAction
         )
         when {
-            shelves.isEmpty() && state.loading -> LoadingPane("Loading your feed\u2026")
+            shelves.isEmpty() && (state.loading || state.arranged == null) -> LoadingPane("Loading your feed\u2026")
 
             shelves.isEmpty() && state.error != null -> ErrorPane(
                 message = state.error.orEmpty(),
@@ -1141,15 +1057,11 @@ private fun HeroCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.010f else 1f,
-        animationSpec = tween(160),
-        label = "heroScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (focused) Color.White else Color.White.copy(alpha = 0.18f),
-        animationSpec = tween(130),
-        label = "heroBorder"
+    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
+    val scale = tvFocusScale(focused, 1.010f, 160)
+    val borderColor = tvFocusColor(
+        target = if (focused) Color.White else Color.White.copy(alpha = 0.18f),
+        durationMs = 130
     )
     val shape = RoundedCornerShape(14.dp)
     val totalMs = item.durationSeconds?.takeIf { it > 0 }?.times(1000L)
@@ -1164,12 +1076,8 @@ private fun HeroCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(170.dp)
-            .zIndex(if (focused) 1f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            }
+            .zIndex(if (!lite && focused) 1f else 0f)
+            .tvFocusLayer(scale)
             .glassCard(shape)
             .border(1.5.dp, borderColor, shape)
             .focusRequester(focusRequester)
@@ -1185,41 +1093,52 @@ private fun HeroCard(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color(0xF2070A12),
-                        0.48f to Color(0xB3070A12),
-                        1f to Color.Transparent
+        if (lite) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.68f)
+                    .fillMaxHeight()
+                    .background(Color(0xE6070A12))
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to Color(0xF2070A12),
+                            0.48f to Color(0xB3070A12),
+                            1f to Color.Transparent
+                        )
                     )
-                )
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.55f to Color(0x3305070D),
-                        1f to Color(0xE605070D)
-                    )
-                )
-        )
-        if (focused) {
+            )
+        }
+        if (!lite) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.10f),
-                                Color.Transparent
-                            )
+                            0f to Color.Transparent,
+                            0.55f to Color(0x3305070D),
+                            1f to Color(0xE605070D)
                         )
                     )
             )
+            if (focused) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.10f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+            }
         }
         Column(
             modifier = Modifier
@@ -1392,15 +1311,11 @@ internal fun TvVideoCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.055f else 1f,
-        animationSpec = tween(150),
-        label = "cardScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (focused) Color.White else Color.White.copy(alpha = 0.12f),
-        animationSpec = tween(130),
-        label = "cardBorder"
+    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
+    val scale = tvFocusScale(focused, 1.055f, 150)
+    val borderColor = tvFocusColor(
+        target = if (focused) Color.White else Color.White.copy(alpha = 0.12f),
+        durationMs = 130
     )
     val shape = RoundedCornerShape(12.dp)
     var cardModifier = modifier
@@ -1414,12 +1329,8 @@ internal fun TvVideoCard(
         }
     }
     cardModifier = cardModifier
-        .zIndex(if (focused) 2f else 0f)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        .zIndex(if (!lite && focused) 2f else 0f)
+        .tvFocusLayer(scale)
         .glassCard(shape)
         .border(1.5.dp, borderColor, shape)
     if (focusRequester != null) {
@@ -1447,7 +1358,7 @@ internal fun TvVideoCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            if (focused) {
+            if (!lite && focused) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2302,6 +2213,7 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
     }
     var fieldFocused by remember { mutableStateOf(false) }
     var lastKeyId by remember { mutableStateOf(TvSearchKeyboard.firstLetterKey.id) }
+    var focusJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(state.generation) {
         gridState.scrollToItem(0)
@@ -2311,7 +2223,8 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
         requester: FocusRequester,
         canFocus: () -> Boolean = { true }
     ) {
-        scope.launch {
+        focusJob?.cancel()
+        focusJob = scope.launch {
             repeat(8) {
                 withFrameNanos { }
                 if (!canFocus()) return@launch
@@ -2442,23 +2355,25 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
         }
     }
 
-    LaunchedEffect(state.editing, state.query) {
-        state.suggestionGeneration += 1
-        val generation = state.suggestionGeneration
+    LaunchedEffect(state.editing) {
         if (!state.editing) {
+            state.suggestionGeneration += 1
             state.suggestions = emptyList()
             return@LaunchedEffect
         }
-        val query = state.query
-        if (query.isNotBlank()) delay(250)
-        val suggestions = try {
-            TvRepository.suggestions(context, query)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
+        snapshotFlow { state.query }.collectLatest { query ->
+            state.suggestionGeneration += 1
+            val generation = state.suggestionGeneration
+            if (query.isNotBlank()) delay(350)
+            val suggestions = try {
+                TvRepository.suggestions(context, query)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            if (generation == state.suggestionGeneration) state.suggestions = suggestions
         }
-        if (generation == state.suggestionGeneration) state.suggestions = suggestions
     }
 
     BackHandler(enabled = state.editing) { closeEditor() }
@@ -2564,20 +2479,7 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
                     modifier = Modifier.size(13.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = state.query.ifBlank {
-                        if (state.editing) "Type with the remote keyboard" else "Search YouTube"
-                    },
-                    color = if (state.query.isBlank()) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                SearchQueryText(state, Modifier.weight(1f))
                 if (state.editing) {
                     Box(
                         modifier = Modifier
@@ -2589,62 +2491,24 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
             }
         }
         if (state.editing) {
-            if (state.suggestions.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (state.query.isBlank()) "Recent" else "Suggestions",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(vertical = 2.dp)
-                    ) {
-                        rowItemsIndexed(
-                            items = state.suggestions,
-                            key = { _, item -> item }
-                        ) { index, suggestion ->
-                            SearchSuggestionChip(
-                                text = suggestion,
-                                focusRequester = if (index == 0) suggestionFirstFocus else null,
-                                onUp = {
-                                    requestFocusLater(fieldFocus) { state.editing }
-                                },
-                                onDown = { focusKeyboardKey() },
-                                onClick = {
-                                    state.query = suggestion
-                                    submit()
-                                }
-                            )
-                        }
-                        if (state.query.isBlank()) {
-                            item(key = "clear_recent") {
-                                SearchSuggestionChip(
-                                    text = "Clear recent",
-                                    onUp = {
-                                        requestFocusLater(fieldFocus) { state.editing }
-                                    },
-                                    onDown = { focusKeyboardKey() },
-                                    onClick = {
-                                        TvLibrary.clearSearches(context)
-                                        state.suggestionGeneration += 1
-                                        state.suggestions = emptyList()
-                                        requestFocusLater(fieldFocus) { state.editing }
-                                    }
-                                )
-                            }
-                        }
-                    }
+            SearchSuggestionsRow(
+                state = state,
+                suggestionFirstFocus = suggestionFirstFocus,
+                onRequestFieldFocus = {
+                    requestFocusLater(fieldFocus) { state.editing }
+                },
+                onFocusKeyboard = { focusKeyboardKey() },
+                onPickSuggestion = { suggestion ->
+                    state.query = suggestion
+                    submit()
+                },
+                onClearRecent = {
+                    TvLibrary.clearSearches(context)
+                    state.suggestionGeneration += 1
+                    state.suggestions = emptyList()
+                    requestFocusLater(fieldFocus) { state.editing }
                 }
-            }
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2724,6 +2588,79 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
                     loadMoreError = state.loadMoreError,
                     onLoadMore = { loadMore() }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchQueryText(state: TvSearchState, modifier: Modifier = Modifier) {
+    val query = state.query
+    Text(
+        text = query.ifBlank {
+            if (state.editing) "Type with the remote keyboard" else "Search YouTube"
+        },
+        color = if (query.isBlank()) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        fontSize = 11.5.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SearchSuggestionsRow(
+    state: TvSearchState,
+    suggestionFirstFocus: FocusRequester,
+    onRequestFieldFocus: () -> Unit,
+    onFocusKeyboard: () -> Unit,
+    onPickSuggestion: (String) -> Unit,
+    onClearRecent: () -> Unit
+) {
+    if (state.suggestions.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 1.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (state.query.isBlank()) "Recent" else "Suggestions",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 2.dp)
+        ) {
+            rowItemsIndexed(
+                items = state.suggestions,
+                key = { _, item -> item }
+            ) { index, suggestion ->
+                SearchSuggestionChip(
+                    text = suggestion,
+                    focusRequester = if (index == 0) suggestionFirstFocus else null,
+                    onUp = onRequestFieldFocus,
+                    onDown = onFocusKeyboard,
+                    onClick = { onPickSuggestion(suggestion) }
+                )
+            }
+            if (state.query.isBlank()) {
+                item(key = "clear_recent") {
+                    SearchSuggestionChip(
+                        text = "Clear recent",
+                        onUp = onRequestFieldFocus,
+                        onDown = onFocusKeyboard,
+                        onClick = onClearRecent
+                    )
+                }
             }
         }
     }
@@ -2871,18 +2808,10 @@ internal fun TvActionButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(110),
-        label = "actionScale"
-    )
+    val scale = tvFocusScale(focused, 1.06f, 110)
     val shape = RoundedCornerShape(50)
     var buttonModifier = modifier
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        .tvFocusLayer(scale)
     buttonModifier = if (primary) {
         buttonModifier
             .background(Color(0xFFF2F4FA), shape)
@@ -3130,9 +3059,6 @@ private fun SettingsScreen(
     }
     val optionFocus = remember { FocusRequester() }
 
-    @Suppress("UNUSED_VARIABLE")
-    val currentRevision = revision
-
     val sectionRows = TvSettingId.entries.filter { it.section == section }
 
     fun optionsFor(id: TvSettingId): List<TvTrackOption> = when (id) {
@@ -3212,6 +3138,10 @@ private fun SettingsScreen(
         TvSettingId.ENGINE -> "NewPipe Extractor + ExoPlayer"
 
         TvSettingId.LICENSE -> "GPL-3.0"
+    }
+
+    val labels = remember(revision, section) {
+        sectionRows.associateWith { valueLabel(it) }
     }
 
     fun applyOption(id: TvSettingId, optionId: String) {
@@ -3431,7 +3361,7 @@ private fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     sectionRows.forEach { id ->
-                        val label = valueLabel(id)
+                        val label = labels.getValue(id)
                         SettingsValueRow(
                             title = id.title,
                             value = label,
@@ -3548,21 +3478,13 @@ private fun SettingsCategoryRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.025f else 1f,
-        animationSpec = tween(120),
-        label = "settingsCategoryScale"
-    )
+    val scale = tvFocusScale(focused, 1.025f, 120)
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            }
+            .tvFocusLayer(scale)
             .clip(shape)
             .background(
                 when {

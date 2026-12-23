@@ -11,9 +11,6 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,8 +71,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -91,7 +87,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.google.android.exoplayer2.C
 import com.google.android.exoplayer2.DefaultLoadControl
@@ -105,11 +100,16 @@ import com.google.android.exoplayer2.ui.PlayerView
 import com.google.android.exoplayer2.ui.SubtitleView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import net.newpipe.app.model.ContentItem
-import net.newpipe.app.ui.glassPanel
+import net.newpipe.app.preferences.PerformanceProfile
+import net.newpipe.app.ui.LocalPerformanceProfile
 import net.newpipe.app.util.formatDuration
 import net.newpipe.app.util.formatViewCount
 import org.schabi.newpipe.R
@@ -174,10 +174,13 @@ fun WatchScreen(
     var reloadToken by remember(item.url) { mutableIntStateOf(0) }
     var autoRetries by remember(item.url) { mutableIntStateOf(0) }
     var controlsVisible by remember(item.url) { mutableStateOf(true) }
-    var activityTick by remember(item.url) { mutableIntStateOf(0) }
-    var positionMs by remember(item.url) { mutableLongStateOf(0L) }
-    var bufferedMs by remember(item.url) { mutableLongStateOf(0L) }
-    var durationMs by remember(item.url) { mutableLongStateOf(0L) }
+    val activityEvents = remember(item.url) { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+    val positionState = remember(item.url) { mutableLongStateOf(0L) }
+    var positionMs by positionState
+    val bufferedState = remember(item.url) { mutableLongStateOf(0L) }
+    var bufferedMs by bufferedState
+    val durationState = remember(item.url) { mutableLongStateOf(0L) }
+    var durationMs by durationState
     var playing by remember(item.url) { mutableStateOf(false) }
     var buffering by remember(item.url) { mutableStateOf(false) }
     var ended by remember(item.url) { mutableStateOf(false) }
@@ -206,8 +209,10 @@ fun WatchScreen(
     var relatedStarted by remember(item.url) { mutableStateOf(false) }
     var relatedRequestToken by remember(item.url) { mutableIntStateOf(0) }
     val relatedExpanded = remember(item.url) { mutableSetOf<String>() }
-    val downloadState by remember(item.url) {
-        derivedStateOf { TvDownloads.states.firstOrNull { it.item.sourceUrl == item.url } }
+    val downloadStatus by remember(item.url) {
+        derivedStateOf {
+            TvDownloads.states.firstOrNull { it.item.sourceUrl == item.url }?.status
+        }
     }
 
     val rootFocus = remember { FocusRequester() }
@@ -218,7 +223,7 @@ fun WatchScreen(
 
     fun showControls() {
         controlsVisible = true
-        activityTick += 1
+        activityEvents.tryEmit(Unit)
     }
 
     fun togglePlay() {
@@ -346,7 +351,7 @@ fun WatchScreen(
 
     fun openDownloadOptions() {
         if (item.url.startsWith("file:")) return
-        when (downloadState?.status) {
+        when (downloadStatus) {
             TvDownloads.Status.DOWNLOADING -> {
                 Toast.makeText(context, "Already downloading", Toast.LENGTH_SHORT).show()
                 showControls()
@@ -403,8 +408,7 @@ fun WatchScreen(
 
     fun openMenu(category: PlayerSettingCategory? = null) {
         if (error != null || playbackError != null || playback == null) return
-        controlsVisible = true
-        activityTick += 1
+        showControls()
         if (category != null) lastCategory = category
         settingsCategory = category
         menuOpen = true
@@ -568,7 +572,6 @@ fun WatchScreen(
             relatedError = null
             relatedStarted = false
             relatedExpanded.clear()
-            if (!resolved.isLocal) loadMoreRelated()
             qualityId = resolved.selectedQualityId
             audioTrackId = TvSettings.TRACK_AUTO
             captionId = TvSettings.captionTrackFor(
@@ -576,7 +579,9 @@ fun WatchScreen(
                 TvSettings.defaultCaptions(context)
             )?.id ?: TvSettings.CAPTIONS_OFF
             exoPlayer.setMediaSource(resolved.mediaSource)
-            val storedResumeMs = TvLibrary.resumePosition(context, item.url) ?: 0L
+            val storedResumeMs = withContext(Dispatchers.IO) {
+                TvLibrary.resumePosition(context, item.url)
+            } ?: 0L
             val itemResumeMs = item.resumePositionMs
                 ?.takeIf { it > 0L && it != Long.MAX_VALUE }
                 ?: 0L
@@ -589,7 +594,9 @@ fun WatchScreen(
             exoPlayer.prepare()
             applyTrackSelection(captionId)
             exoPlayer.playWhenReady = true
-            TvLibrary.recordHistory(context, item)
+            withContext(Dispatchers.IO) {
+                TvLibrary.recordHistory(context, item)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -606,40 +613,47 @@ fun WatchScreen(
         durationMs = exoPlayer.duration.takeIf { it > 0 } ?: 0L
         if (!controlsVisible && !statsVisible) return@LaunchedEffect
         while (true) {
-            delay(500)
+            delay(1_000)
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0)
             bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(positionMs)
             durationMs = exoPlayer.duration.takeIf { it > 0 } ?: 0L
         }
     }
 
-    // Keep the Up next rail growing while the video plays, like YouTube.
+    // Keep the Up next rail growing while the video plays, like YouTube. The first search waits
+    // until playback is underway so extraction does not compete with the initial video buffer.
     LaunchedEffect(item.url, playback) {
         if (playback == null || playback?.isLocal == true) return@LaunchedEffect
+        delay(4_000)
         while (true) {
-            delay(20_000)
-            if (playing && !relatedDone && relatedItems.size < 60) loadMoreRelated()
+            if (!relatedDone && relatedItems.size < 60 && !buffering && (playing || ended)) {
+                loadMoreRelated()
+            }
+            delay(30_000L)
         }
     }
 
     LaunchedEffect(
         controlsVisible,
         playing,
-        activityTick,
         menuOpen,
         downloadChoices,
         ended,
         scrubFocus,
         railFocused,
         toolbarControlFocused,
-        item.url
+        item.url,
+        activityEvents
     ) {
         if (controlsVisible && playing && !menuOpen && downloadChoices == null &&
             !ended && !scrubFocus && !railFocused && !toolbarControlFocused
         ) {
-            delay(4_500)
-            if (!menuOpen && downloadChoices == null && !scrubFocus && !railFocused &&
-                !toolbarControlFocused
+            while (true) {
+                val event = withTimeoutOrNull(4_500L) { activityEvents.first() }
+                if (event == null) break
+            }
+            if (controlsVisible && playing && !menuOpen && downloadChoices == null &&
+                !ended && !scrubFocus && !railFocused && !toolbarControlFocused
             ) {
                 controlsVisible = false
             }
@@ -656,13 +670,16 @@ fun WatchScreen(
         autoQueue,
         scrubFocus,
         railFocused,
-        activityTick
+        activityEvents
     ) {
         if (ended && autoQueue && !menuOpen && downloadChoices == null && !statsVisible &&
             !scrubFocus && !railFocused
         ) {
+            while (true) {
+                val event = withTimeoutOrNull(3_000L) { activityEvents.first() }
+                if (event == null) break
+            }
             val next = relatedItems.firstOrNull { it.url != item.url } ?: return@LaunchedEffect
-            delay(3_000)
             if (autoQueue && !menuOpen && downloadChoices == null && !statsVisible &&
                 !scrubFocus && !railFocused
             ) {
@@ -710,7 +727,7 @@ fun WatchScreen(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (fatalError != null) return@onPreviewKeyEvent false
-                if (controlsVisible) activityTick += 1
+                if (controlsVisible) activityEvents.tryEmit(Unit)
                 when (event.nativeKeyEvent.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_MEDIA_PLAY,
@@ -797,7 +814,7 @@ fun WatchScreen(
                                 withFrameNanos { }
                                 playFocus.requestFocusWhenReady()
                             }
-                            activityTick += 1
+                            activityEvents.tryEmit(Unit)
                             true
                         } else {
                             false
@@ -921,9 +938,9 @@ fun WatchScreen(
                 PlayerOverlay(
                     item = item,
                     playback = playback,
-                    positionMs = positionMs,
-                    bufferedMs = bufferedMs,
-                    durationMs = durationMs,
+                    positionState = positionState,
+                    bufferedState = bufferedState,
+                    durationState = durationState,
                     playing = playing,
                     playWhenReady = playWhenReadyState,
                     ended = ended,
@@ -933,7 +950,7 @@ fun WatchScreen(
                     speed = speed,
                     seekStepSeconds = seekStepSeconds,
                     previewFrames = playback?.previewFrames.orEmpty(),
-                    downloadState = downloadState,
+                    downloadStatus = downloadStatus,
                     autoQueue = autoQueue,
                     repeatOne = repeatOne,
                     statsVisible = statsVisible,
@@ -972,9 +989,9 @@ fun WatchScreen(
                     player = exoPlayer,
                     playback = playback,
                     qualityId = qualityId,
-                    positionMs = positionMs,
-                    bufferedMs = bufferedMs,
-                    durationMs = durationMs,
+                    positionState = positionState,
+                    bufferedState = bufferedState,
+                    durationState = durationState,
                     speed = speed,
                     playing = playing,
                     buffering = buffering,
@@ -1352,20 +1369,11 @@ private fun RelatedVideoCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
-        animationSpec = tween(130),
-        label = "relatedCardScale"
-    )
+    val scale = tvFocusScale(focused, 1.04f, 130)
     val shape = RoundedCornerShape(10.dp)
     var cardModifier = Modifier
         .width(156.dp)
-        .zIndex(if (focused) 2f else 0f)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        .tvFocusLayer(scale)
     if (focusRequester != null) {
         cardModifier = cardModifier.focusRequester(focusRequester)
     }
@@ -1452,9 +1460,9 @@ private fun RelatedVideoCard(
 private fun PlayerOverlay(
     item: ContentItem,
     playback: TvPlayback?,
-    positionMs: Long,
-    bufferedMs: Long,
-    durationMs: Long,
+    positionState: MutableLongState,
+    bufferedState: MutableLongState,
+    durationState: MutableLongState,
     playing: Boolean,
     playWhenReady: Boolean,
     ended: Boolean,
@@ -1464,7 +1472,7 @@ private fun PlayerOverlay(
     speed: Float,
     seekStepSeconds: Int,
     previewFrames: List<Frameset>,
-    downloadState: TvDownloads.DownloadState?,
+    downloadStatus: TvDownloads.Status?,
     autoQueue: Boolean,
     repeatOne: Boolean,
     statsVisible: Boolean,
@@ -1491,6 +1499,18 @@ private fun PlayerOverlay(
     onOpenMenu: (PlayerSettingCategory?) -> Unit
 ) {
     val isLocal = playback?.isLocal == true
+    val lite = LocalPerformanceProfile.current == PerformanceProfile.LITE
+    val topScrim = if (lite) {
+        Modifier.background(Color(0xCC05070D))
+    } else {
+        Modifier.background(OverlayTopScrim)
+    }
+    val bottomScrim = if (lite) {
+        Modifier.background(Color(0xD905070D))
+    } else {
+        Modifier.background(OverlayBottomScrim)
+    }
+    val durationMs = durationState.longValue
     val effectiveDurationMs = if (durationMs > 0) {
         durationMs
     } else {
@@ -1547,9 +1567,9 @@ private fun PlayerOverlay(
         }
         if (playback?.liveNow == true) append("  \u2022  LIVE")
     }
-    val downloadActive = downloadState?.status == TvDownloads.Status.DOWNLOADING ||
-        downloadState?.status == TvDownloads.Status.DONE
-    val downloadLabel = when (downloadState?.status) {
+    val downloadActive = downloadStatus == TvDownloads.Status.DOWNLOADING ||
+        downloadStatus == TvDownloads.Status.DONE
+    val downloadLabel = when (downloadStatus) {
         TvDownloads.Status.DOWNLOADING -> "Downloading"
         TvDownloads.Status.DONE -> "Downloaded"
         else -> "Download"
@@ -1560,7 +1580,7 @@ private fun PlayerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
-                .background(OverlayTopScrim)
+                .then(topScrim)
                 .padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 28.dp)
         ) {
             Row(
@@ -1637,7 +1657,7 @@ private fun PlayerOverlay(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(OverlayBottomScrim)
+                .then(bottomScrim)
                 .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 10.dp)
         ) {
             if (relatedItems.isNotEmpty() || relatedLoading || relatedError != null) {
@@ -1658,8 +1678,8 @@ private fun PlayerOverlay(
             }
             if (effectiveDurationMs > 0) {
                 PlayerSeekBar(
-                    positionMs = positionMs,
-                    bufferedMs = bufferedMs,
+                    positionState = positionState,
+                    bufferedState = bufferedState,
                     durationMs = effectiveDurationMs,
                     seekStepSeconds = seekStepSeconds,
                     previewFrames = previewFrames,
@@ -1677,16 +1697,16 @@ private fun PlayerOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (playback?.liveNow == true && effectiveDurationMs <= 0) {
-                        "LIVE"
-                    } else {
-                        formatDuration(positionMs / 1000)
-                    },
-                    color = Color.White.copy(alpha = 0.76f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                if (playback?.liveNow == true && effectiveDurationMs <= 0) {
+                    Text(
+                        text = "LIVE",
+                        color = Color.White.copy(alpha = 0.76f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                } else {
+                    PositionTimeLabel(positionState)
+                }
                 if (seekFocused && effectiveDurationMs > 0) {
                     Text(
                         text = "\u2190 \u2192 seek ${seekStepSeconds}s  \u2022  OK play/pause",
@@ -1796,9 +1816,19 @@ private fun PlayerOverlay(
 }
 
 @Composable
+private fun PositionTimeLabel(positionState: MutableLongState) {
+    Text(
+        text = formatDuration(positionState.longValue / 1000),
+        color = Color.White.copy(alpha = 0.76f),
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium
+    )
+}
+
+@Composable
 private fun PlayerSeekBar(
-    positionMs: Long,
-    bufferedMs: Long,
+    positionState: MutableLongState,
+    bufferedState: MutableLongState,
     durationMs: Long,
     seekStepSeconds: Int,
     previewFrames: List<Frameset>,
@@ -1810,6 +1840,17 @@ private fun PlayerSeekBar(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     LaunchedEffect(focused) { onFocusChanged(focused) }
+    val seekScope = rememberCoroutineScope()
+    val currentOnSeekTo by rememberUpdatedState(onSeekTo)
+    var seekJob by remember { mutableStateOf<Job?>(null) }
+    var pendingSeek by remember { mutableStateOf<Long?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            seekJob?.cancel()
+            pendingSeek?.let(currentOnSeekTo)
+            pendingSeek = null
+        }
+    }
     DisposableEffect(Unit) {
         onDispose { onFocusChanged(false) }
     }
@@ -1821,11 +1862,25 @@ private fun PlayerSeekBar(
         }
     }
     LaunchedEffect(durationMs) { scrubMs = null }
+    val positionMs = positionState.longValue
+    val bufferedMs = bufferedState.longValue
     val stepMs = seekStepSeconds * 1000L
     val shownMs = (scrubMs ?: positionMs).coerceIn(0L, durationMs)
     val progress = (shownMs.toFloat() / durationMs).coerceIn(0f, 1f)
     val buffered = (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f)
     val shape = RoundedCornerShape(10.dp)
+
+    fun scheduleSeek(target: Long) {
+        pendingSeek = target
+        seekJob?.cancel()
+        seekJob = seekScope.launch {
+            delay(120)
+            val value = pendingSeek
+            pendingSeek = null
+            seekJob = null
+            if (value != null) currentOnSeekTo(value)
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1849,7 +1904,7 @@ private fun PlayerSeekBar(
                         val target = ((scrubMs ?: positionMs) - stepMs)
                             .coerceIn(0L, durationMs)
                         scrubMs = target
-                        onSeekTo(target)
+                        scheduleSeek(target)
                         true
                     }
 
@@ -1858,7 +1913,7 @@ private fun PlayerSeekBar(
                         val target = ((scrubMs ?: positionMs) + stepMs)
                             .coerceIn(0L, durationMs)
                         scrubMs = target
-                        onSeekTo(target)
+                        scheduleSeek(target)
                         true
                     }
 
@@ -1905,7 +1960,7 @@ private fun PlayerSeekBar(
                 .clip(CircleShape)
                 .background(Color.White)
         )
-        if (focused && previewFrames.isNotEmpty()) {
+        if (scrubMs != null && focused && previewFrames.isNotEmpty()) {
             val previewX = ((maxWidth - ScrubPreviewWidth) * progress)
                 .coerceIn(0.dp, (maxWidth - ScrubPreviewWidth).coerceAtLeast(0.dp))
             ScrubPreviewFrame(
@@ -2003,30 +2058,21 @@ private fun PlayerIconButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.08f else 1f,
-        animationSpec = tween(110),
-        label = "playerIconScale"
-    )
-    val background by animateColorAsState(
-        targetValue = when {
+    val scale = tvFocusScale(focused, 1.08f, 110)
+    val background = tvFocusColor(
+        target = when {
             primary && focused -> Color.White
             primary -> Color(0xFFF2F4FA)
             focused -> Color.White.copy(alpha = 0.28f)
             active -> Color(0x45FF3B4E)
             else -> Color.Black.copy(alpha = 0.46f)
         },
-        animationSpec = tween(110),
-        label = "playerIconBackground"
+        durationMs = 110
     )
     val shape = CircleShape
     val buttonSize = if (primary) 42.dp else 36.dp
     var buttonModifier = modifier
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        .tvFocusLayer(scale)
         .size(buttonSize)
         .clip(shape)
         .background(background)
@@ -2262,19 +2308,11 @@ private fun PlayerMenuRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.01f else 1f,
-        animationSpec = tween(110),
-        label = "menuRowScale"
-    )
+    val scale = tvFocusScale(focused, 1.01f, 110)
     val shape = RoundedCornerShape(10.dp)
     var rowModifier = modifier
         .fillMaxWidth()
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        .tvFocusLayer(scale)
         .clip(shape)
         .background(
             when {
@@ -2358,14 +2396,17 @@ private fun BoxScope.StatsForNerdsPanel(
     player: ExoPlayer,
     playback: TvPlayback?,
     qualityId: String,
-    positionMs: Long,
-    bufferedMs: Long,
-    durationMs: Long,
+    positionState: MutableLongState,
+    bufferedState: MutableLongState,
+    durationState: MutableLongState,
     speed: Float,
     playing: Boolean,
     buffering: Boolean,
     controlsVisible: Boolean
 ) {
+    val positionMs = positionState.longValue
+    val bufferedMs = bufferedState.longValue
+    val durationMs = durationState.longValue
     val video = player.videoFormat
     val audio = player.audioFormat
     val videoCounters = player.videoDecoderCounters
