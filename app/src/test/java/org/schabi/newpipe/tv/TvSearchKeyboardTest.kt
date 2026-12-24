@@ -11,8 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvSearchKeyboardTest {
-    private fun key(label: String): TvSearchKey =
-        TvSearchKeyboard.allRows.flatten().first { it.label == label }
+    private fun key(label: String): TvSearchKey = TvSearchKeyboard.allRows.flatten().first { it.label == label }
 
     @Test
     fun `apply inserts space backspaces clears and keeps search unchanged`() {

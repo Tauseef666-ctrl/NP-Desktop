@@ -6,7 +6,6 @@
 package org.schabi.newpipe.tv
 
 import android.content.Context
-import android.content.Intent
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -62,9 +61,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -101,11 +100,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import net.newpipe.app.model.ContentItem
 import net.newpipe.app.model.ContentType
 import net.newpipe.app.preferences.PerformanceProfile
@@ -117,7 +116,6 @@ import net.newpipe.app.util.formatViewCount
 import org.schabi.newpipe.BuildConfig
 import org.schabi.newpipe.R
 import org.schabi.newpipe.extractor.Page
-import org.schabi.newpipe.settings.SettingsActivity
 
 private val TvColors = darkColorScheme(
     primary = Color(0xFFFF3B4E),
@@ -1613,7 +1611,9 @@ private fun DownloadsScreen(
                     liveNow = false
                 )
                 val playback = TvRepository.resolvePlayback(context, content)
-                val plan = playback.downloadStream()
+                val plan = playback.downloadOptions()
+                    .firstOrNull { it.resolution == item.resolution }
+                    ?: playback.downloadStream()
                 if (plan == null) {
                     Toast.makeText(
                         context,
@@ -1874,19 +1874,22 @@ private fun DownloadRow(
                     onClick = openFile
                 )
             }
-            if (state.status == TvDownloads.Status.FAILED) {
+            if (downloading || state.status == TvDownloads.Status.FAILED) {
                 TvActionButton(
-                    label = if (retrying) "Retrying\u2026" else "Retry",
-                    primary = true,
-                    onClick = onRetry
+                    label = when {
+                        downloading -> "Cancel"
+                        retrying -> "Retrying\u2026"
+                        else -> "Retry"
+                    },
+                    primary = !downloading,
+                    onClick = if (downloading) {
+                        { TvDownloads.remove(context, item.sourceUrl) }
+                    } else {
+                        onRetry
+                    }
                 )
             }
-            if (downloading) {
-                TvActionButton(
-                    label = "Cancel",
-                    onClick = { TvDownloads.remove(context, item.sourceUrl) }
-                )
-            } else {
+            if (!downloading) {
                 TvActionButton(
                     label = "Delete",
                     onClick = { confirmDelete = true }
@@ -2305,6 +2308,16 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
     fun closeEditor() {
         if (!state.editing) return
         state.editing = false
+        if (state.query.trim() != state.searchedQuery) {
+            state.searchedQuery = ""
+            state.results = emptyList()
+            state.error = null
+            state.nextPage = null
+            state.loading = false
+            state.loadingMore = false
+            state.loadMoreError = null
+            state.generation += 1
+        }
         if (state.results.isEmpty() || state.loading || state.error != null) {
             requestFocusLater(fieldFocus) { !state.editing }
         }
@@ -2570,12 +2583,35 @@ private fun SearchScreen(state: TvSearchState, onOpen: (ContentItem) -> Unit) {
                     onRetry = { submit() }
                 )
 
-                state.results.isEmpty() -> EmptyPane(
-                    message = "No videos found for \"${state.searchedQuery}\"",
-                    hint = "Choose Edit search or press Back to leave Search.",
-                    actionLabel = "Edit search",
-                    onAction = { openEditor() }
-                )
+                state.results.isEmpty() -> {
+                    val query = state.query.trim()
+                    when {
+                        query.isNotEmpty() && query != state.searchedQuery -> EmptyPane(
+                            message = if (state.searchedQuery.isBlank()) {
+                                "Ready to search for \"$query\""
+                            } else {
+                                "Search for \"$query\"?"
+                            },
+                            hint = "Press OK to search, or choose Edit search to keep typing.",
+                            actionLabel = "Search",
+                            onAction = { submit() }
+                        )
+
+                        state.searchedQuery.isBlank() -> EmptyPane(
+                            message = "Search YouTube",
+                            hint = "Press OK to open the remote keyboard.",
+                            actionLabel = "Start typing",
+                            onAction = { openEditor() }
+                        )
+
+                        else -> EmptyPane(
+                            message = "No videos found for \"${state.searchedQuery}\"",
+                            hint = "Choose Edit search or press Back to leave Search.",
+                            actionLabel = "Edit search",
+                            onAction = { openEditor() }
+                        )
+                    }
+                }
 
                 else -> TvContentGrid(
                     items = state.results,
@@ -2669,13 +2705,20 @@ private fun SearchSuggestionsRow(
 private fun searchKeyChar(keyCode: Int): Char? = when (keyCode) {
     in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ->
         'a' + (keyCode - KeyEvent.KEYCODE_A)
+
     in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
         '0' + (keyCode - KeyEvent.KEYCODE_0)
+
     KeyEvent.KEYCODE_SPACE -> ' '
+
     KeyEvent.KEYCODE_PERIOD -> '.'
+
     KeyEvent.KEYCODE_COMMA -> ','
+
     KeyEvent.KEYCODE_MINUS -> '-'
+
     KeyEvent.KEYCODE_APOSTROPHE -> '\''
+
     else -> null
 }
 
@@ -3028,7 +3071,6 @@ private enum class TvSettingId(
     COUNTRY(TvSettingsSection.CONTENT, "Content country", TvSettingKind.OPTIONS),
     RESTRICTED(TvSettingsSection.CONTENT, "Restricted Mode", TvSettingKind.TOGGLE),
     CLEAR_CACHE(TvSettingsSection.STORAGE, "Clear cache", TvSettingKind.ACTION),
-    OPEN_SETTINGS(TvSettingsSection.ABOUT, "Open mobile app settings", TvSettingKind.ACTION),
     VERSION(TvSettingsSection.ABOUT, "App version", TvSettingKind.INFO),
     ENGINE(TvSettingsSection.ABOUT, "Playback engine", TvSettingKind.INFO),
     LICENSE(TvSettingsSection.ABOUT, "License", TvSettingKind.INFO)
@@ -3131,8 +3173,6 @@ private fun SettingsScreen(
 
         TvSettingId.CLEAR_CACHE -> "Clear cached feeds and thumbnails"
 
-        TvSettingId.OPEN_SETTINGS -> "Uses the phone layout"
-
         TvSettingId.VERSION -> BuildConfig.VERSION_NAME
 
         TvSettingId.ENGINE -> "NewPipe Extractor + ExoPlayer"
@@ -3216,11 +3256,6 @@ private fun SettingsScreen(
             TvSettingKind.ACTION -> {
                 when (id) {
                     TvSettingId.CLEAR_CACHE -> clearCache()
-
-                    TvSettingId.OPEN_SETTINGS -> context.startActivity(
-                        Intent(context, SettingsActivity::class.java)
-                    )
-
                     else -> Unit
                 }
                 revision += 1

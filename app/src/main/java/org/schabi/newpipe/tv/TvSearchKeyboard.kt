@@ -53,8 +53,7 @@ internal object TvSearchKeyboard {
         TvSearchKeyAction.SEARCH -> query
     }
 
-    fun append(query: String, text: String): String =
-        (query + text).take(MAX_QUERY_LENGTH)
+    fun append(query: String, text: String): String = (query + text).take(MAX_QUERY_LENGTH)
 
     fun backspace(query: String): String = query.dropLast(1)
 

@@ -36,8 +36,7 @@ object TvLibrary {
     private var historyCache: List<ContentItem>? = null
     private var searchesCache: List<String>? = null
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun load(context: Context, key: String): List<ContentItem> {
         val raw = prefs(context).getString(key, null) ?: return emptyList()
@@ -75,12 +74,10 @@ object TvLibrary {
     }
 
     @Synchronized
-    private fun history(context: Context): List<ContentItem> =
-        historyCache ?: load(context, KEY_HISTORY).also { historyCache = it }
+    private fun history(context: Context): List<ContentItem> = historyCache ?: load(context, KEY_HISTORY).also { historyCache = it }
 
     @Synchronized
-    private fun searchesInternal(context: Context): List<String> =
-        searchesCache ?: loadSearches(context).also { searchesCache = it }
+    private fun searchesInternal(context: Context): List<String> = searchesCache ?: loadSearches(context).also { searchesCache = it }
 
     @Synchronized
     fun items(context: Context, kind: TvLibraryKind): List<ContentItem> = history(context)

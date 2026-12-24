@@ -289,8 +289,9 @@ object TvDownloads {
             return "Already downloading"
         }
         mainHandler.post {
-            states.removeAll { it.item.sourceUrl == sourceUrl }
-            states.add(0, DownloadState(item, Status.DOWNLOADING))
+            val downloadingState = DownloadState(item, Status.DOWNLOADING)
+            val index = states.indexOfFirst { it.item.sourceUrl == sourceUrl }
+            if (index >= 0) states[index] = downloadingState else states.add(0, downloadingState)
         }
         job.start()
         return null

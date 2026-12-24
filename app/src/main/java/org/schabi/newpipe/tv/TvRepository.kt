@@ -294,30 +294,29 @@ object TvRepository {
         }
     }
 
-    suspend fun suggestions(context: Context, query: String): List<String> =
-        withContext(Dispatchers.IO) {
-            val term = query.trim()
-            val recent = TvLibrary.searches(context)
-                .filter { term.isEmpty() || it.contains(term, ignoreCase = true) }
-            val remote = if (term.length < 2) {
+    suspend fun suggestions(context: Context, query: String): List<String> = withContext(Dispatchers.IO) {
+        val term = query.trim()
+        val recent = TvLibrary.searches(context)
+            .filter { term.isEmpty() || it.contains(term, ignoreCase = true) }
+        val remote = if (term.length < 2) {
+            emptyList()
+        } else {
+            try {
+                NewPipe.getService(SERVICE_ID).suggestionExtractor
+                    ?.suggestionList(term)
+                    .orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d("TvRepository", "suggestions for '$term' failed: ${e.message}")
                 emptyList()
-            } else {
-                try {
-                    NewPipe.getService(SERVICE_ID).suggestionExtractor
-                        ?.suggestionList(term)
-                        .orEmpty()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.d("TvRepository", "suggestions for '$term' failed: ${e.message}")
-                    emptyList()
-                }
             }
-            (recent + remote)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinctBy { it.lowercase(Locale.ROOT) }
         }
+        (recent + remote)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    }
 
     /**
      * Loads the personal signals of the desktop home feed in parallel: the recommendations of the
